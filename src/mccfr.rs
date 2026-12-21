@@ -453,6 +453,33 @@ mod tests {
     }
 
     #[test]
+    fn average_strategy_records_the_pre_update_profile() {
+        let info = key(0, 140);
+        let tree = CfrGameNode::Decision {
+            player: 0,
+            information_set: info,
+            actions: vec![
+                CfrGameNode::Terminal { utilities: vec![1.0, -1.0] },
+                CfrGameNode::Terminal { utilities: vec![-1.0, 1.0] },
+            ],
+        };
+        let mut solver = ExternalSamplingMccfr::new(tree, 2, 9).unwrap();
+        solver.step().unwrap();
+
+        // The first iteration uses the initial uniform policy to generate
+        // regret updates. Its average-policy contribution must therefore
+        // remain uniform, not record the post-update pure strategy.
+        assert_eq!(
+            solver.store_mut().average_strategy(info, 2).unwrap(),
+            vec![0.5, 0.5]
+        );
+        assert_eq!(
+            solver.store_mut().current_strategy(info, 2).unwrap(),
+            vec![1.0, 0.0]
+        );
+    }
+
+    #[test]
     fn opponent_action_is_sampled_once_per_information_set_per_pass() {
         let shared_opponent_info = key(1, 99);
         let opponent_node = |low: f64, high: f64| CfrGameNode::Decision {
