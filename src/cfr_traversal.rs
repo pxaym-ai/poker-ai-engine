@@ -59,7 +59,7 @@ pub fn traverse_cfr(
     traverser: usize,
     store: &mut InformationSetStore,
 ) -> Result<CfrTraversalResult, CfrTraversalError> {
-    if !(2..=6).contains(&player_count) { return Err(CfrTraversalError::InvalidPlayerCount); }
+    if !(2..=9).contains(&player_count) { return Err(CfrTraversalError::InvalidPlayerCount); }
     if traverser >= player_count { return Err(CfrTraversalError::InvalidTraverser); }
 
     let mut reach = vec![1.0; player_count];
@@ -333,4 +333,13 @@ mod tests {
         assert_eq!(store.len(), 1);
         assert_eq!(store.average_strategy(key(1, 9), 2).unwrap(), vec![0.5, 0.5]);
     }
+    #[test]
+    fn traversal_accepts_nine_player_terminal_utility_vectors() {
+        let tree = CfrGameNode::Terminal { utilities: vec![0.0; 9] };
+        let mut store = InformationSetStore::new();
+        let result = traverse_cfr(&tree, 9, 8, &mut store).unwrap();
+        assert_eq!(result.utilities, vec![0.0; 9]);
+        assert_eq!(result.visited_nodes, 1);
+    }
+
 }
