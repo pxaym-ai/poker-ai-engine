@@ -1,0 +1,171 @@
+/// Core regret-matching state for one information set in a CFR solver.
+///
+/// This module deliberately contains the information-set update primitive only.
+/// A complete poker CFR solver still needs a game-tree traversal, chance sampling,
+/// information-set abstraction, and a well-defined terminal utility function.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CfrNode {
+    regret_sum: Vec<f64>,
+    strategy_sum: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CfrError {
+    EmptyActions,
+    ActionCountMismatch,
+    InvalidRegret,
+    InvalidReachProbability,
+    InvalidUtility,
+    InvalidIterationWeight,
+}
+
+impl CfrNode {
+    pub fn new(action_count: usize) -> Result<Self, CfrError> {
+        if action_count == 0 {
+            return Err(CfrError::EmptyActions);
+        }
+        Ok(Self {
+            regret_sum: vec![0.0; action_count],
+            strategy_sum: vec![0.0; action_count],
+        })
+    }
+
+    pub fn action_count(&self) -> usize {
+        self.regret_sum.len()
+    }
+
+    pub fn regret_sum(&self) -> &[f64] {
+        &self.regret_sum
+    }
+
+    pub fn strategy_sum(&self) -> &[f64] {
+        &self.strategy_sum
+    }
+
+    /// Regret matching: normalize positive cumulative regrets; use a uniform
+    /// strategy when no action has positive regret.
+    pub fn current_strategy(&self) -> Vec<f64> {
+        let positive: Vec<f64> = self.regret_sum.iter().map(|r| r.max(0.0)).collect();
+        let total: f64 = positive.iter().sum();
+        if total > 0.0 && total.is_finite() {
+            positive.into_iter().map(|r| r / total).collect()
+        } else {
+            vec![1.0 / self.action_count() as f64; self.action_count()]
+        }
+    }
+
+    /// Add the current strategy weighted by the acting player's reach probability
+    /// to the cumulative average-strategy accumulator.
+    pub fn accumulate_strategy(&mut self, own_reach_probability: f64) -> Result<(), CfrError> {
+        if !own_reach_probability.is_finite()
+            || !(0.0..=1.0).contains(&own_reach_probability)
+        {
+            return Err(CfrError::InvalidReachProbability);
+        }
+        let strategy = self.current_strategy();
+        for (sum, probability) in self.strategy_sum.iter_mut().zip(strategy) {
+            *sum += own_reach_probability * probability;
+        }
+        Ok(())
+    }
+
+    /// Update cumulative counterfactual regrets using action utilities and the
+    /// node's expected utility. CFR+ clamps cumulative regrets at zero.
+    pub fn update_regrets(
+        &mut self,
+        action_utilities: &[f64],
+        node_utility: f64,
+    ) -> Result<(), CfrError> {
+        if action_utilities.len() != self.action_count() {
+            return Err(CfrError::ActionCountMismatch);
+        }
+        if !node_utility.is_finite() || action_utilities.iter().any(|u| !u.is_finite()) {
+            return Err(CfrError::InvalidUtility);
+        }
+        let strategy = self.current_strategy();
+        for index in 0..self.action_count() {
+            let instantaneous_regret = action_utilities[index] - node_utility;
+            self.regret_sum[index] = (self.regret_sum[index] + instantaneous_regret).max(0.0);
+            // Keep the calculation tied to the same pre-update strategy.
+            let _ = strategy[index];
+        }
+        Ok(())
+    }
+
+    /// Return the normalized average strategy accumulated so far.
+    /// Before any accumulation, falls back to the current regret-matched strategy.
+    pub fn average_strategy(&self) -> Vec<f64> {
+        let total: f64 = self.strategy_sum.iter().sum();
+        if total > 0.0 && total.is_finite() {
+            self.strategy_sum.iter().map(|weight| weight / total).collect()
+        } else {
+            self.current_strategy()
+        }
+    }
+
+    /// Discount cumulative regrets and average-strategy weights by a finite,
+    /// non-negative factor. This supports later CFR+ / discounted-CFR variants.
+    pub fn discount(&mut self, factor: f64) -> Result<(), CfrError> {
+        if !factor.is_finite() || factor < 0.0 {
+            return Err(CfrError::InvalidIterationWeight);
+        }
+        for value in &mut self.regret_sum {
+            *value *= factor;
+        }
+        for value in &mut self.strategy_sum {
+            *value *= factor;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starts_with_uniform_strategy() {
+        let node = CfrNode::new(3).unwrap();
+        let strategy = node.current_strategy();
+        assert_eq!(strategy, vec![1.0 / 3.0; 3]);
+    }
+
+    #[test]
+    fn regret_matching_uses_positive_regrets_only() {
+        let mut node = CfrNode::new(3).unwrap();
+        node.update_regrets(&[4.0, 2.0, 0.0], 0.0).unwrap();
+        let strategy = node.current_strategy();
+        assert!((strategy[0] - 2.0 / 3.0).abs() < 1e-12);
+        assert!((strategy[1] - 1.0 / 3.0).abs() < 1e-12);
+        assert_eq!(strategy[2], 0.0);
+    }
+
+    #[test]
+    fn cfr_plus_clamps_negative_cumulative_regrets() {
+        let mut node = CfrNode::new(2).unwrap();
+        node.update_regrets(&[-3.0, 1.0], 0.0).unwrap();
+        assert_eq!(node.regret_sum(), &[0.0, 1.0]);
+    }
+
+    #[test]
+    fn average_strategy_is_reach_weighted_and_normalized() {
+        let mut node = CfrNode::new(2).unwrap();
+        node.update_regrets(&[3.0, 0.0], 0.0).unwrap();
+        node.accumulate_strategy(0.25).unwrap();
+        node.update_regrets(&[0.0, 3.0], 0.0).unwrap();
+        node.accumulate_strategy(0.75).unwrap();
+        let average = node.average_strategy();
+        assert!((average[0] + average[1] - 1.0).abs() < 1e-12);
+        assert!(average[1] > average[0]);
+    }
+
+    #[test]
+    fn rejects_invalid_inputs() {
+        assert_eq!(CfrNode::new(0), Err(CfrError::EmptyActions));
+        let mut node = CfrNode::new(2).unwrap();
+        assert_eq!(node.accumulate_strategy(1.5), Err(CfrError::InvalidReachProbability));
+        assert_eq!(node.update_regrets(&[1.0], 0.0), Err(CfrError::ActionCountMismatch));
+        assert_eq!(node.update_regrets(&[f64::NAN, 0.0], 0.0), Err(CfrError::InvalidUtility));
+        assert_eq!(node.discount(-1.0), Err(CfrError::InvalidIterationWeight));
+    }
+}
