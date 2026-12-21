@@ -373,7 +373,11 @@ mod tests {
     fn pot_fraction_sizing_is_sorted_unique_and_bounded() {
         let abstraction = BetSizingAbstraction::default();
         let sizes = abstraction.candidate_sizes(10.0, 2.0, 25.0).unwrap();
-        assert_eq!(sizes, vec![3.3, 5.0, 7.5, 10.0, 15.0, 20.0, 25.0]);
+        let expected = [3.3, 5.0, 7.5, 10.0, 15.0, 20.0, 25.0];
+        assert_eq!(sizes.len(), expected.len());
+        for (actual, expected) in sizes.iter().zip(expected) {
+            assert!((actual - expected).abs() < 1e-9);
+        }
     }
 
     #[test]
