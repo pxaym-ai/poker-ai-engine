@@ -56,7 +56,7 @@ pub enum GameStateError {
 
 impl GameState {
     pub fn validate(&self) -> Result<(), GameStateError> {
-        if self.players.len() < 2 || self.players.len() > 6 {
+        if self.players.len() < 2 || self.players.len() > 9 {
             return Err(GameStateError::InvalidPlayerCount);
         }
         if self.current_player >= self.players.len() {
@@ -219,4 +219,18 @@ mod tests {
         player.all_in = true;
         assert_eq!(state(player, 0.0).legal_actions(), Err(GameStateError::NoActionAvailable));
     }
+    #[test]
+    fn game_state_accepts_nine_players() {
+        let state = GameState {
+            street: Street::Preflop,
+            players: vec![PlayerState::new(100.0); 9],
+            current_player: 0,
+            pot_bb: 0.0,
+            current_bet_bb: 0.0,
+            min_raise_increment_bb: 1.0,
+        };
+        assert_eq!(state.validate(), Ok(()));
+        assert!(state.legal_actions().unwrap().iter().any(|action| action.action == Action::Check));
+    }
+
 }
