@@ -688,6 +688,105 @@ mod tests {
     }
 
     #[test]
+    fn three_player_sampled_regrets_match_exact_cfr_in_expectation() {
+        let target = key(0, 150);
+        let player_one = key(1, 151);
+        let player_two = key(2, 152);
+
+        let p0_node = |action_zero: f64, action_one: f64| CfrGameNode::Decision {
+            player: 0,
+            information_set: target,
+            actions: vec![
+                CfrGameNode::Terminal {
+                    utilities: vec![action_zero, -action_zero / 2.0, -action_zero / 2.0],
+                },
+                CfrGameNode::Terminal {
+                    utilities: vec![action_one, -action_one / 2.0, -action_one / 2.0],
+                },
+            ],
+        };
+
+        let make_player_two_node = |values: [[f64; 2]; 2]| CfrGameNode::Decision {
+            player: 2,
+            information_set: player_two,
+            actions: vec![
+                p0_node(values[0][0], values[0][1]),
+                p0_node(values[1][0], values[1][1]),
+            ],
+        };
+        let make_player_one_node = |values: [[[f64; 2]; 2]; 2]| CfrGameNode::Decision {
+            player: 1,
+            information_set: player_one,
+            actions: vec![
+                make_player_two_node(values[0]),
+                make_player_two_node(values[1]),
+            ],
+        };
+
+        // The same information set for each player is reached through several
+        // chance/opponent histories, while the traverser's own reach remains 1.
+        let tree = CfrGameNode::Chance {
+            outcomes: vec![
+                (0.25, Box::new(make_player_one_node([
+                    [[4.0, 0.0], [-2.0, 0.0]],
+                    [[1.0, 0.0], [3.0, 0.0]],
+                ]))),
+                (0.75, Box::new(make_player_one_node([
+                    [[-1.0, 0.0], [5.0, 0.0]],
+                    [[-3.0, 0.0], [2.0, 0.0]],
+                ]))),
+            ],
+        };
+
+        // Fixed opponent profiles: P1 = [0.75, 0.25], P2 = [0.6, 0.4].
+        let baseline = [10.0, 10.0];
+        let seed_profiles = |store: &mut InformationSetStore| {
+            store.add_regret_deltas(player_one, &[3.0, 1.0]).unwrap();
+            store.add_regret_deltas(player_two, &[3.0, 2.0]).unwrap();
+            store.add_regret_deltas(target, &baseline).unwrap();
+        };
+
+        let mut exact_store = InformationSetStore::new();
+        seed_profiles(&mut exact_store);
+        crate::cfr_traversal::traverse_cfr(&tree, 3, 0, &mut exact_store).unwrap();
+        let exact_total = exact_store.regret_sum_snapshot()[&target].clone();
+        let exact = [
+            exact_total[0] - baseline[0],
+            exact_total[1] - baseline[1],
+        ];
+        assert!((exact[0] - 0.50625).abs() < 1e-12, "exact delta: {exact:?}");
+        assert!((exact[1] + 0.50625).abs() < 1e-12, "exact delta: {exact:?}");
+
+        // Independent seeds estimate the full-tree counterfactual regret
+        // increments while sampling chance and both non-traversers.
+        const SAMPLES: usize = 30_000;
+        let mut estimated = [0.0_f64; 2];
+        for seed in 1..=SAMPLES as u64 {
+            let mut solver = ExternalSamplingMccfr::new(tree.clone(), 3, seed).unwrap();
+            seed_profiles(solver.store_mut());
+            solver.step().unwrap();
+            let regret = solver.store().regret_sum_snapshot()[&target].clone();
+            estimated[0] += regret[0] - baseline[0];
+            estimated[1] += regret[1] - baseline[1];
+        }
+        estimated[0] /= SAMPLES as f64;
+        estimated[1] /= SAMPLES as f64;
+
+        assert!(
+            (estimated[0] - exact[0]).abs() < 0.035,
+            "three-player action 0 estimate {:?}, exact {:?}",
+            estimated,
+            exact
+        );
+        assert!(
+            (estimated[1] - exact[1]).abs() < 0.035,
+            "three-player action 1 estimate {:?}, exact {:?}",
+            estimated,
+            exact
+        );
+    }
+
+    #[test]
     fn rejects_invalid_player_count() {
         assert_eq!(
             ExternalSamplingMccfr::new(
