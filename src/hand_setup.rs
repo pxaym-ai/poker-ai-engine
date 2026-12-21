@@ -184,4 +184,17 @@ mod tests {
             Err(HandSetupError::InvalidButton)
         );
     }
+    #[test]
+    fn nine_max_seat_positions_are_calculated_dynamically() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 9;
+        let hand = initialize_hand(config, 8).unwrap();
+        assert_eq!(hand.positions.button, 8);
+        assert_eq!(hand.positions.small_blind, 0);
+        assert_eq!(hand.positions.big_blind, 1);
+        assert_eq!(hand.positions.preflop_first_to_act, Some(2));
+        assert_eq!(hand.positions.postflop_first_to_act, Some(0));
+        assert_eq!(hand.players.len(), 9);
+    }
+
 }
