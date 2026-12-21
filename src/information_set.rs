@@ -41,6 +41,14 @@ impl InformationSetStore {
         Self::default()
     }
 
+    pub fn average_strategy_snapshot(
+        &self,
+    ) -> HashMap<InformationSetKey, Vec<f64>> {
+        self.nodes.iter()
+            .map(|(key, node)| (*key, node.average_strategy()))
+            .collect()
+    }
+
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
