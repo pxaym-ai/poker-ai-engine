@@ -37,7 +37,7 @@ impl NlheConfig {
     }
 
     pub fn validate(&self) -> Result<(), NlheConfigError> {
-        if !(2..=6).contains(&self.player_count) {
+        if !(2..=9).contains(&self.player_count) {
             return Err(NlheConfigError::InvalidPlayerCount);
         }
         if !self.small_blind_bb.is_finite()
@@ -76,7 +76,7 @@ pub struct HoldemDeal {
 /// A reproducible 52-card deck and a complete Hold'em deal.
 /// Burn cards are consumed between flop, turn, and river.
 pub fn deal_holdem(player_count: usize, seed: u64) -> Result<HoldemDeal, DealError> {
-    if !(2..=6).contains(&player_count) {
+    if !(2..=9).contains(&player_count) {
         return Err(DealError::InvalidPlayerCount);
     }
     let mut deck = Vec::with_capacity(52);
@@ -244,7 +244,7 @@ pub enum PublicStateError {
 
 impl PublicGameState {
     pub fn validate(&self) -> Result<(), PublicStateError> {
-        if !(2..=6).contains(&self.players.len()) {
+        if !(2..=9).contains(&self.players.len()) {
             return Err(PublicStateError::InvalidPlayerCount);
         }
         if self.button >= self.players.len() || self.current_player >= self.players.len() {
@@ -366,7 +366,7 @@ mod tests {
 
     #[test]
     fn deal_rejects_invalid_player_count() {
-        assert_eq!(deal_holdem(7, 1), Err(DealError::InvalidPlayerCount));
+        assert_eq!(deal_holdem(10, 1), Err(DealError::InvalidPlayerCount));
     }
 
     #[test]
@@ -402,4 +402,44 @@ mod tests {
         };
         assert_eq!(state.validate(), Ok(()));
     }
+    #[test]
+    fn nine_max_configuration_and_deal_are_supported() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 9;
+        assert_eq!(config.validate(), Ok(()));
+
+        let deal = deal_holdem(config.player_count, 98765).unwrap();
+        assert_eq!(deal.hole_cards.len(), 9);
+        let mut ids = Vec::new();
+        for hand in &deal.hole_cards {
+            ids.extend(hand.iter().map(|card| card.id()));
+        }
+        ids.extend(deal.board.iter().map(|card| card.id()));
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 23);
+    }
+
+    #[test]
+    fn public_state_accepts_nine_players() {
+        let state = PublicGameState {
+            street: Street::Preflop,
+            board: vec![],
+            players: vec![PublicPlayerState {
+                stack_bb: 100.0,
+                committed_this_street_bb: 0.0,
+                total_committed_bb: 0.0,
+                folded: false,
+                all_in: false,
+            }; 9],
+            button: 8,
+            current_player: 0,
+            pot_bb: 0.0,
+            current_bet_bb: 0.0,
+            min_raise_increment_bb: 1.0,
+            betting_history: vec![],
+        };
+        assert_eq!(state.validate(), Ok(()));
+    }
+
 }
