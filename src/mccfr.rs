@@ -787,6 +787,120 @@ mod tests {
     }
 
     #[test]
+    fn multiplayer_average_strategy_uses_each_players_own_reach_only() {
+        let p0_prefix = key(0, 160);
+        let p1_shared = key(1, 161);
+        let p0_target = key(0, 162);
+        let p2_shared = key(2, 163);
+
+        let terminal = || CfrGameNode::Terminal {
+            utilities: vec![1.0, -0.25, -0.75],
+        };
+        let target_node = || CfrGameNode::Decision {
+            player: 0,
+            information_set: p0_target,
+            actions: vec![terminal(), terminal()],
+        };
+        let p2_node = || CfrGameNode::Decision {
+            player: 2,
+            information_set: p2_shared,
+            actions: vec![target_node(), target_node()],
+        };
+        let p1_node = || CfrGameNode::Decision {
+            player: 1,
+            information_set: p1_shared,
+            actions: vec![p2_node(), p2_node()],
+        };
+        let tree = CfrGameNode::Decision {
+            player: 0,
+            information_set: p0_prefix,
+            actions: vec![p1_node(), p1_node()],
+        };
+
+        let mut store = InformationSetStore::new();
+        // P0 reaches the nested decisions with own realization probability 0.75.
+        store.add_regret_deltas(p0_prefix, &[3.0, 1.0]).unwrap();
+        let (visited, count) = accumulate_full_average(&tree, 3, &mut store).unwrap();
+        assert!(visited > 0);
+        assert_eq!(count, 4);
+
+        // P0's target policy is weighted by P0's own reach (0.75), not by
+        // P1/P2 strategy reach and not by the number of sampled histories.
+        let p0_sum = store.strategy_sum(p0_target, 2).unwrap();
+        assert!((p0_sum[0] - 0.375).abs() < 1e-12, "P0 sum: {p0_sum:?}");
+        assert!((p0_sum[1] - 0.375).abs() < 1e-12, "P0 sum: {p0_sum:?}");
+
+        // P1 and P2 have not taken any earlier actions of their own, so their
+        // own-reach weights are 1 even though other players branch above them.
+        let p1_sum = store.strategy_sum(p1_shared, 2).unwrap();
+        let p2_sum = store.strategy_sum(p2_shared, 2).unwrap();
+        assert_eq!(p1_sum, vec![0.5, 0.5]);
+        assert_eq!(p2_sum, vec![0.5, 0.5]);
+    }
+
+    #[test]
+    fn three_player_iteration_updates_every_traversers_information_sets() {
+        let p0 = key(0, 170);
+        let p1 = key(1, 171);
+        let p2 = key(2, 172);
+        let terminal = |utilities: [f64; 3]| CfrGameNode::Terminal {
+            utilities: utilities.to_vec(),
+        };
+        let tree = CfrGameNode::Decision {
+            player: 0,
+            information_set: p0,
+            actions: vec![
+                CfrGameNode::Decision {
+                    player: 1,
+                    information_set: p1,
+                    actions: vec![
+                        CfrGameNode::Decision {
+                            player: 2,
+                            information_set: p2,
+                            actions: vec![
+                                terminal([3.0, -1.0, -2.0]),
+                                terminal([-1.0, 2.0, -1.0]),
+                            ],
+                        },
+                        CfrGameNode::Decision {
+                            player: 2,
+                            information_set: p2,
+                            actions: vec![
+                                terminal([0.0, -2.0, 2.0]),
+                                terminal([2.0, 1.0, -3.0]),
+                            ],
+                        },
+                    ],
+                },
+                CfrGameNode::Decision {
+                    player: 1,
+                    information_set: p1,
+                    actions: vec![
+                        terminal([-2.0, 3.0, -1.0]),
+                        terminal([1.0, -1.0, 0.0]),
+                    ],
+                },
+            ],
+        };
+
+        let mut solver = ExternalSamplingMccfr::new(tree, 3, 20261223).unwrap();
+        let stats = solver.step().unwrap();
+        assert_eq!(stats.sampled_utilities.len(), 3);
+        for info in [p0, p1, p2] {
+            assert!(
+                solver.store().regret_sum_snapshot().contains_key(&info),
+                "missing regret update for player {}",
+                info.player
+            );
+            assert!(
+                solver.store().strategy_sum(info, 2).unwrap().iter().sum::<f64>() > 0.0,
+                "missing average strategy for player {}",
+                info.player
+            );
+        }
+    }
+
+    #[test]
     fn rejects_invalid_player_count() {
         assert_eq!(
             ExternalSamplingMccfr::new(
