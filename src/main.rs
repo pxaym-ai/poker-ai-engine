@@ -17,6 +17,7 @@ mod kuhn_poker;
 mod cfr_solver;
 mod nlhe;
 mod betting_round;
+mod hand_setup;
 
 use card::{Card, Rank, Suit};
 use evaluator::evaluate;
