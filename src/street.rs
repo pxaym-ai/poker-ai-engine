@@ -1,7 +1,7 @@
 use crate::card::Card;
 
 /// The current Texas Hold'em betting street, derived from the public board.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Street {
     Preflop,
     Flop,
