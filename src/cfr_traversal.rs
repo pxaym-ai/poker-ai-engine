@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::information_set::{InformationSetError, InformationSetKey, InformationSetStore};
 
 /// A small, generic extensive-form game tree for CFR traversal.
@@ -21,60 +23,64 @@ pub enum CfrTraversalError {
     InvalidDecisionPlayer,
     EmptyDecisionActions,
     InformationSetPlayerMismatch,
+    InconsistentOwnReachInInformationSet,
     InformationSet(InformationSetError),
 }
 
 impl From<InformationSetError> for CfrTraversalError {
-    fn from(error: InformationSetError) -> Self {
-        Self::InformationSet(error)
-    }
+    fn from(error: InformationSetError) -> Self { Self::InformationSet(error) }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CfrTraversalResult {
-    /// Expected utility for each player under the strategy profile traversed.
     pub utilities: Vec<f64>,
     pub visited_nodes: u64,
     pub updated_information_sets: u64,
 }
 
-/// Full-tree, single-traverser CFR pass.
+#[derive(Debug)]
+struct PendingUpdate {
+    regret_deltas: Vec<f64>,
+    own_reach: Option<f64>,
+}
+
+/// One full-tree CFR pass for a single traversing player.
 ///
-/// Chance and non-traverser decisions are enumerated exactly. At traverser
-/// nodes, action values are weighted by chance reach and opponents' reach
-/// before regret updates. Average strategy accumulation uses the traverser's
-/// own reach. Call once per traverser to complete a multi-player iteration.
+/// Updates are staged and applied only after the complete tree has been
+/// visited. This is essential when multiple histories share one information
+/// set: all counterfactual regret contributions are summed before the strategy
+/// can change. Average-strategy weight is recorded once per information set;
+/// perfect-recall histories must agree on the acting player's own reach.
 pub fn traverse_cfr(
     root: &CfrGameNode,
     player_count: usize,
     traverser: usize,
     store: &mut InformationSetStore,
 ) -> Result<CfrTraversalResult, CfrTraversalError> {
-    if !(2..=6).contains(&player_count) {
-        return Err(CfrTraversalError::InvalidPlayerCount);
-    }
-    if traverser >= player_count {
-        return Err(CfrTraversalError::InvalidTraverser);
-    }
+    if !(2..=6).contains(&player_count) { return Err(CfrTraversalError::InvalidPlayerCount); }
+    if traverser >= player_count { return Err(CfrTraversalError::InvalidTraverser); }
 
     let mut reach = vec![1.0; player_count];
+    let mut pending: HashMap<InformationSetKey, PendingUpdate> = HashMap::new();
     let mut visited_nodes = 0;
-    let mut updated_information_sets = 0;
     let utilities = walk(
-        root,
-        player_count,
-        traverser,
-        1.0,
-        &mut reach,
-        store,
-        &mut visited_nodes,
-        &mut updated_information_sets,
+        root, player_count, traverser, 1.0, &mut reach, store,
+        &mut pending, &mut visited_nodes,
     )?;
+
+    // Apply average-strategy accumulation using the pre-update strategy,
+    // then apply the aggregated CFR+ regret deltas.
+    for (key, update) in &pending {
+        if let Some(own_reach) = update.own_reach {
+            store.accumulate_strategy(*key, update.regret_deltas.len(), own_reach)?;
+        }
+        store.apply_regret_deltas(*key, &update.regret_deltas)?;
+    }
 
     Ok(CfrTraversalResult {
         utilities,
         visited_nodes,
-        updated_information_sets,
+        updated_information_sets: pending.len() as u64,
     })
 }
 
@@ -85,8 +91,8 @@ fn walk(
     chance_reach: f64,
     reach: &mut [f64],
     store: &mut InformationSetStore,
+    pending: &mut HashMap<InformationSetKey, PendingUpdate>,
     visited_nodes: &mut u64,
-    updated_information_sets: &mut u64,
 ) -> Result<Vec<f64>, CfrTraversalError> {
     *visited_nodes += 1;
     match node {
@@ -100,65 +106,54 @@ fn walk(
             if outcomes.is_empty()
                 || outcomes.iter().any(|(p, _)| !p.is_finite() || *p < 0.0)
                 || (outcomes.iter().map(|(p, _)| p).sum::<f64>() - 1.0).abs() > 1e-9
-            {
-                return Err(CfrTraversalError::InvalidChanceOutcomes);
-            }
+            { return Err(CfrTraversalError::InvalidChanceOutcomes); }
             let mut expected = vec![0.0; player_count];
             for (probability, child) in outcomes {
                 let child_utility = walk(
-                    child,
-                    player_count,
-                    traverser,
-                    chance_reach * probability,
-                    reach,
-                    store,
-                    visited_nodes,
-                    updated_information_sets,
+                    child, player_count, traverser, chance_reach * probability,
+                    reach, store, pending, visited_nodes,
                 )?;
-                for player in 0..player_count {
-                    expected[player] += probability * child_utility[player];
-                }
+                for p in 0..player_count { expected[p] += probability * child_utility[p]; }
             }
             Ok(expected)
         }
         CfrGameNode::Decision { player, information_set, actions } => {
-            if *player >= player_count {
-                return Err(CfrTraversalError::InvalidDecisionPlayer);
-            }
-            if actions.is_empty() {
-                return Err(CfrTraversalError::EmptyDecisionActions);
-            }
+            if *player >= player_count { return Err(CfrTraversalError::InvalidDecisionPlayer); }
+            if actions.is_empty() { return Err(CfrTraversalError::EmptyDecisionActions); }
             if information_set.player as usize != *player {
                 return Err(CfrTraversalError::InformationSetPlayerMismatch);
             }
 
             let strategy = store.current_strategy(*information_set, actions.len())?;
             if *player == traverser {
-                store.accumulate_strategy(
-                    *information_set,
-                    actions.len(),
-                    reach[*player],
-                )?;
-                *updated_information_sets += 1;
+                let entry = pending.entry(*information_set).or_insert_with(|| PendingUpdate {
+                    regret_deltas: vec![0.0; actions.len()],
+                    own_reach: None,
+                });
+                if entry.regret_deltas.len() != actions.len() {
+                    return Err(CfrTraversalError::InformationSet(
+                        InformationSetError::ActionCountMismatch,
+                    ));
+                }
+                match entry.own_reach {
+                    Some(previous) if (previous - reach[*player]).abs() > 1e-9 =>
+                        return Err(CfrTraversalError::InconsistentOwnReachInInformationSet),
+                    None => entry.own_reach = Some(reach[*player]),
+                    _ => {}
+                }
             }
 
             let mut action_utilities = Vec::with_capacity(actions.len());
             let mut node_utility = vec![0.0; player_count];
-
             for (index, child) in actions.iter().enumerate() {
                 let probability = strategy[index];
-                reach[*player] *= probability;
+                let previous_reach = reach[*player];
+                reach[*player] = previous_reach * probability;
                 let child_utility = walk(
-                    child,
-                    player_count,
-                    traverser,
-                    chance_reach,
-                    reach,
-                    store,
-                    visited_nodes,
-                    updated_information_sets,
+                    child, player_count, traverser, chance_reach,
+                    reach, store, pending, visited_nodes,
                 )?;
-                reach[*player] /= probability.max(f64::MIN_POSITIVE);
+                reach[*player] = previous_reach;
 
                 for p in 0..player_count {
                     node_utility[p] += probability * child_utility[p];
@@ -170,17 +165,13 @@ fn walk(
                 let counterfactual_reach = chance_reach
                     * reach.iter().enumerate()
                         .filter(|(p, _)| *p != traverser)
-                        .map(|(_, probability)| probability)
+                        .map(|(_, probability)| *probability)
                         .product::<f64>();
-                let weighted_actions: Vec<f64> = action_utilities
-                    .iter()
-                    .map(|value| value * counterfactual_reach)
-                    .collect();
-                store.update_regrets(
-                    *information_set,
-                    &weighted_actions,
-                    node_utility[traverser] * counterfactual_reach,
-                )?;
+                let entry = pending.get_mut(information_set).expect("pending update inserted");
+                for (index, action_utility) in action_utilities.iter().enumerate() {
+                    entry.regret_deltas[index] +=
+                        (*action_utility - node_utility[traverser]) * counterfactual_reach;
+                }
             }
             Ok(node_utility)
         }
@@ -205,8 +196,7 @@ mod tests {
     #[test]
     fn traverses_a_two_action_decision_and_updates_regrets() {
         let tree = CfrGameNode::Decision {
-            player: 0,
-            information_set: key(0, 1),
+            player: 0, information_set: key(0, 1),
             actions: vec![
                 CfrGameNode::Terminal { utilities: vec![1.0, -1.0] },
                 CfrGameNode::Terminal { utilities: vec![-1.0, 1.0] },
@@ -222,12 +212,10 @@ mod tests {
 
     #[test]
     fn chance_nodes_compute_exact_weighted_utility() {
-        let tree = CfrGameNode::Chance {
-            outcomes: vec![
-                (0.25, Box::new(CfrGameNode::Terminal { utilities: vec![4.0, -4.0] })),
-                (0.75, Box::new(CfrGameNode::Terminal { utilities: vec![0.0, 0.0] })),
-            ],
-        };
+        let tree = CfrGameNode::Chance { outcomes: vec![
+            (0.25, Box::new(CfrGameNode::Terminal { utilities: vec![4.0, -4.0] })),
+            (0.75, Box::new(CfrGameNode::Terminal { utilities: vec![0.0, 0.0] })),
+        ]};
         let mut store = InformationSetStore::new();
         let result = traverse_cfr(&tree, 2, 0, &mut store).unwrap();
         assert_eq!(result.utilities, vec![1.0, -1.0]);
@@ -235,27 +223,63 @@ mod tests {
 
     #[test]
     fn rejects_invalid_chance_distribution() {
-        let tree = CfrGameNode::Chance {
-            outcomes: vec![(0.2, Box::new(CfrGameNode::Terminal { utilities: vec![0.0, 0.0] }))],
-        };
+        let tree = CfrGameNode::Chance { outcomes: vec![
+            (0.2, Box::new(CfrGameNode::Terminal { utilities: vec![0.0, 0.0] })),
+        ]};
         let mut store = InformationSetStore::new();
-        assert_eq!(
-            traverse_cfr(&tree, 2, 0, &mut store),
-            Err(CfrTraversalError::InvalidChanceOutcomes)
-        );
+        assert_eq!(traverse_cfr(&tree, 2, 0, &mut store),
+            Err(CfrTraversalError::InvalidChanceOutcomes));
     }
 
     #[test]
     fn rejects_information_set_owned_by_another_player() {
         let tree = CfrGameNode::Decision {
-            player: 0,
-            information_set: key(1, 1),
+            player: 0, information_set: key(1, 1),
             actions: vec![CfrGameNode::Terminal { utilities: vec![0.0, 0.0] }],
         };
         let mut store = InformationSetStore::new();
-        assert_eq!(
-            traverse_cfr(&tree, 2, 0, &mut store),
-            Err(CfrTraversalError::InformationSetPlayerMismatch)
-        );
+        assert_eq!(traverse_cfr(&tree, 2, 0, &mut store),
+            Err(CfrTraversalError::InformationSetPlayerMismatch));
+    }
+
+    #[test]
+    fn shared_information_set_aggregates_counterfactual_regrets_before_update() {
+        let shared = key(0, 7);
+        let tree = CfrGameNode::Chance { outcomes: vec![
+            (0.5, Box::new(CfrGameNode::Decision {
+                player: 0, information_set: shared,
+                actions: vec![
+                    CfrGameNode::Terminal { utilities: vec![1.0, -1.0] },
+                    CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+                ],
+            })),
+            (0.5, Box::new(CfrGameNode::Decision {
+                player: 0, information_set: shared,
+                actions: vec![
+                    CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+                    CfrGameNode::Terminal { utilities: vec![1.0, -1.0] },
+                ],
+            })),
+        ]};
+        let mut store = InformationSetStore::new();
+        traverse_cfr(&tree, 2, 0, &mut store).unwrap();
+        // Contributions cancel across the two histories. Updating after each
+        // history instead would incorrectly make the second history use a
+        // changed strategy and produce a different result.
+        assert_eq!(store.current_strategy(shared, 2).unwrap(), vec![0.5, 0.5]);
+    }
+
+    #[test]
+    fn restores_reach_exactly_after_zero_probability_action() {
+        let tree = CfrGameNode::Decision {
+            player: 1, information_set: key(1, 9),
+            actions: vec![
+                CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+                CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+            ],
+        };
+        let mut store = InformationSetStore::new();
+        traverse_cfr(&tree, 2, 0, &mut store).unwrap();
+        assert_eq!(store.len(), 0);
     }
 }
