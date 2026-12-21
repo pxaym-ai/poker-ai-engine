@@ -6,6 +6,7 @@ mod decision;
 mod range_equity;
 mod street;
 mod range_update;
+mod action_model;
 
 use card::{Card, Rank, Suit};
 use evaluator::evaluate;
