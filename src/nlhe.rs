@@ -1,0 +1,401 @@
+use crate::card::Card;
+use crate::information_set::InformationSetKey;
+use crate::street::Street;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NlheConfig {
+    pub player_count: usize,
+    pub small_blind_bb: f64,
+    pub big_blind_bb: f64,
+    pub ante_bb: f64,
+    pub starting_stack_bb: f64,
+    /// Fraction of the pot collected at showdown; 0.0 disables rake.
+    pub rake_fraction: f64,
+    pub rake_cap_bb: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NlheConfigError {
+    InvalidPlayerCount,
+    InvalidBlindStructure,
+    InvalidStack,
+    InvalidAnte,
+    InvalidRake,
+}
+
+impl NlheConfig {
+    pub fn six_max_default() -> Self {
+        Self {
+            player_count: 6,
+            small_blind_bb: 0.5,
+            big_blind_bb: 1.0,
+            ante_bb: 0.0,
+            starting_stack_bb: 100.0,
+            rake_fraction: 0.0,
+            rake_cap_bb: None,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), NlheConfigError> {
+        if !(2..=6).contains(&self.player_count) {
+            return Err(NlheConfigError::InvalidPlayerCount);
+        }
+        if !self.small_blind_bb.is_finite()
+            || !self.big_blind_bb.is_finite()
+            || self.small_blind_bb <= 0.0
+            || self.big_blind_bb <= self.small_blind_bb
+        {
+            return Err(NlheConfigError::InvalidBlindStructure);
+        }
+        if !self.starting_stack_bb.is_finite() || self.starting_stack_bb <= self.big_blind_bb {
+            return Err(NlheConfigError::InvalidStack);
+        }
+        if !self.ante_bb.is_finite() || self.ante_bb < 0.0 {
+            return Err(NlheConfigError::InvalidAnte);
+        }
+        if !self.rake_fraction.is_finite() || !(0.0..=1.0).contains(&self.rake_fraction)
+            || self.rake_cap_bb.is_some_and(|cap| !cap.is_finite() || cap < 0.0)
+        {
+            return Err(NlheConfigError::InvalidRake);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DealError {
+    InvalidPlayerCount,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldemDeal {
+    pub hole_cards: Vec<[Card; 2]>,
+    pub board: [Card; 5],
+}
+
+/// A reproducible 52-card deck and a complete Hold'em deal.
+/// Burn cards are consumed between flop, turn, and river.
+pub fn deal_holdem(player_count: usize, seed: u64) -> Result<HoldemDeal, DealError> {
+    if !(2..=6).contains(&player_count) {
+        return Err(DealError::InvalidPlayerCount);
+    }
+    let mut deck = Vec::with_capacity(52);
+    for rank in 2..=14 {
+        for suit in 0..4 {
+            let card = Card::new(
+                match rank {
+                    2 => crate::card::Rank::Two,
+                    3 => crate::card::Rank::Three,
+                    4 => crate::card::Rank::Four,
+                    5 => crate::card::Rank::Five,
+                    6 => crate::card::Rank::Six,
+                    7 => crate::card::Rank::Seven,
+                    8 => crate::card::Rank::Eight,
+                    9 => crate::card::Rank::Nine,
+                    10 => crate::card::Rank::Ten,
+                    11 => crate::card::Rank::Jack,
+                    12 => crate::card::Rank::Queen,
+                    13 => crate::card::Rank::King,
+                    _ => crate::card::Rank::Ace,
+                },
+                match suit {
+                    0 => crate::card::Suit::Clubs,
+                    1 => crate::card::Suit::Diamonds,
+                    2 => crate::card::Suit::Hearts,
+                    _ => crate::card::Suit::Spades,
+                },
+            );
+            deck.push(card);
+        }
+    }
+
+    let mut rng = XorShift64::new(seed);
+    for index in (1..deck.len()).rev() {
+        let swap_index = (rng.next() as usize) % (index + 1);
+        deck.swap(index, swap_index);
+    }
+
+    let mut cursor = 0;
+    let mut hole_cards = vec![[deck[0]; 2]; player_count];
+    for card_index in 0..2 {
+        for player in 0..player_count {
+            hole_cards[player][card_index] = deck[cursor];
+            cursor += 1;
+        }
+    }
+
+    cursor += 1; // burn before flop
+    let flop = [deck[cursor], deck[cursor + 1], deck[cursor + 2]];
+    cursor += 3;
+    cursor += 1; // burn before turn
+    let turn = deck[cursor];
+    cursor += 1;
+    cursor += 1; // burn before river
+    let river = deck[cursor];
+
+    Ok(HoldemDeal {
+        hole_cards,
+        board: [flop[0], flop[1], flop[2], turn, river],
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BetSizingAbstraction {
+    /// Pot fractions used to create representative bet/raise sizes.
+    pub pot_fractions: &'static [f64],
+    pub include_all_in: bool,
+}
+
+impl Default for BetSizingAbstraction {
+    fn default() -> Self {
+        Self {
+            pot_fractions: &[0.33, 0.5, 0.75, 1.0, 1.5, 2.0],
+            include_all_in: true,
+        }
+    }
+}
+
+impl BetSizingAbstraction {
+    /// Candidate additional commitments, in BB, for a bet or raise.
+    /// Values below the legal minimum are omitted; the all-in size is added
+    /// once and duplicate sizes are removed.
+    pub fn candidate_sizes(
+        &self,
+        pot_bb: f64,
+        min_additional_bb: f64,
+        max_additional_bb: f64,
+    ) -> Result<Vec<f64>, BetSizingError> {
+        if !pot_bb.is_finite() || pot_bb < 0.0
+            || !min_additional_bb.is_finite() || min_additional_bb <= 0.0
+            || !max_additional_bb.is_finite() || max_additional_bb < min_additional_bb
+            || self.pot_fractions.iter().any(|fraction| !fraction.is_finite() || *fraction <= 0.0)
+        {
+            return Err(BetSizingError::InvalidAmounts);
+        }
+
+        let mut sizes = Vec::new();
+        for fraction in self.pot_fractions {
+            let amount = (pot_bb * fraction).clamp(min_additional_bb, max_additional_bb);
+            sizes.push(amount);
+        }
+        if self.include_all_in {
+            sizes.push(max_additional_bb);
+        }
+        sizes.sort_by(f64::total_cmp);
+        sizes.dedup_by(|left, right| (*left - *right).abs() <= 1e-9);
+        Ok(sizes)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BetSizingError {
+    InvalidAmounts,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PublicPlayerState {
+    pub stack_bb: f64,
+    pub committed_this_street_bb: f64,
+    pub total_committed_bb: f64,
+    pub folded: bool,
+    pub all_in: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BettingActionKind {
+    Fold,
+    Check,
+    Call,
+    Bet,
+    Raise,
+    AllIn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BettingEvent {
+    pub player: u8,
+    pub action: BettingActionKind,
+    pub amount_to_bb: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PublicGameState {
+    pub street: Street,
+    pub board: Vec<Card>,
+    pub players: Vec<PublicPlayerState>,
+    pub button: usize,
+    pub current_player: usize,
+    pub pot_bb: f64,
+    pub current_bet_bb: f64,
+    pub min_raise_increment_bb: f64,
+    pub betting_history: Vec<BettingEvent>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublicStateError {
+    InvalidPlayerCount,
+    InvalidPosition,
+    InvalidNumber,
+    InvalidPlayerState,
+    InvalidBoard,
+    DuplicateBoardCard,
+    InvalidCurrentBet,
+}
+
+impl PublicGameState {
+    pub fn validate(&self) -> Result<(), PublicStateError> {
+        if !(2..=6).contains(&self.players.len()) {
+            return Err(PublicStateError::InvalidPlayerCount);
+        }
+        if self.button >= self.players.len() || self.current_player >= self.players.len() {
+            return Err(PublicStateError::InvalidPosition);
+        }
+        if !self.pot_bb.is_finite() || self.pot_bb < 0.0
+            || !self.current_bet_bb.is_finite() || self.current_bet_bb < 0.0
+            || !self.min_raise_increment_bb.is_finite() || self.min_raise_increment_bb <= 0.0
+        {
+            return Err(PublicStateError::InvalidNumber);
+        }
+        if Street::from_board(&self.board).ok() != Some(self.street) {
+            return Err(PublicStateError::InvalidBoard);
+        }
+        let mut seen = [false; 52];
+        for card in &self.board {
+            let id = card.id() as usize;
+            if seen[id] { return Err(PublicStateError::DuplicateBoardCard); }
+            seen[id] = true;
+        }
+        let mut maximum_commitment = 0.0_f64;
+        for player in &self.players {
+            if !player.stack_bb.is_finite() || player.stack_bb < 0.0
+                || !player.committed_this_street_bb.is_finite()
+                || player.committed_this_street_bb < 0.0
+                || !player.total_committed_bb.is_finite()
+                || player.total_committed_bb < player.committed_this_street_bb
+                || (player.all_in && player.stack_bb > 1e-9)
+                || (player.folded && player.all_in)
+            {
+                return Err(PublicStateError::InvalidPlayerState);
+            }
+            if !player.folded {
+                maximum_commitment = maximum_commitment.max(player.committed_this_street_bb);
+            }
+        }
+        if (maximum_commitment - self.current_bet_bb).abs() > 1e-8 {
+            return Err(PublicStateError::InvalidCurrentBet);
+        }
+        for event in &self.betting_history {
+            if event.player as usize >= self.players.len()
+                || !event.amount_to_bb.is_finite()
+                || event.amount_to_bb < 0.0
+            {
+                return Err(PublicStateError::InvalidNumber);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Build an information-set key using only the acting player's private-hand
+/// bucket and public observations. The caller is responsible for stable,
+/// non-leaking bucket assignments.
+pub fn information_set_key(
+    player: usize,
+    street: Street,
+    private_hand_bucket: u32,
+    public_state_bucket: u32,
+    betting_history_bucket: u64,
+) -> Option<InformationSetKey> {
+    if player > u8::MAX as usize { return None; }
+    Some(InformationSetKey {
+        player: player as u8,
+        street,
+        private_hand_bucket,
+        public_state_bucket,
+        betting_history_bucket,
+    })
+}
+
+#[derive(Debug, Clone)]
+struct XorShift64 { state: u64 }
+
+impl XorShift64 {
+    fn new(seed: u64) -> Self {
+        Self { state: if seed == 0 { 0x9E3779B97F4A7C15 } else { seed } }
+    }
+
+    fn next(&mut self) -> u64 {
+        let mut value = self.state;
+        value ^= value << 13;
+        value ^= value >> 7;
+        value ^= value << 17;
+        self.state = value;
+        value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::card::{Rank, Suit};
+
+    #[test]
+    fn default_configuration_matches_initial_six_max_parameters() {
+        let config = NlheConfig::six_max_default();
+        assert_eq!(config.validate(), Ok(()));
+        assert_eq!(config.player_count, 6);
+        assert_eq!(config.small_blind_bb, 0.5);
+        assert_eq!(config.big_blind_bb, 1.0);
+        assert_eq!(config.ante_bb, 0.0);
+        assert_eq!(config.starting_stack_bb, 100.0);
+        assert_eq!(config.rake_fraction, 0.0);
+    }
+
+    #[test]
+    fn deal_is_reproducible_and_contains_no_duplicate_cards() {
+        let first = deal_holdem(6, 12345).unwrap();
+        let second = deal_holdem(6, 12345).unwrap();
+        assert_eq!(first, second);
+        let mut ids = Vec::new();
+        for hand in &first.hole_cards { ids.extend(hand.iter().map(|card| card.id())); }
+        ids.extend(first.board.iter().map(|card| card.id()));
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 17);
+    }
+
+    #[test]
+    fn deal_rejects_invalid_player_count() {
+        assert_eq!(deal_holdem(7, 1), Err(DealError::InvalidPlayerCount));
+    }
+
+    #[test]
+    fn pot_fraction_sizing_is_sorted_unique_and_bounded() {
+        let abstraction = BetSizingAbstraction::default();
+        let sizes = abstraction.candidate_sizes(10.0, 2.0, 25.0).unwrap();
+        assert_eq!(sizes, vec![3.3, 5.0, 7.5, 10.0, 15.0, 20.0, 25.0]);
+    }
+
+    #[test]
+    fn public_state_checks_street_and_current_bet_consistency() {
+        let state = PublicGameState {
+            street: Street::Flop,
+            board: vec![
+                Card::new(Rank::Ace, Suit::Spades),
+                Card::new(Rank::King, Suit::Spades),
+                Card::new(Rank::Queen, Suit::Spades),
+            ],
+            players: vec![
+                PublicPlayerState { stack_bb: 98.0, committed_this_street_bb: 2.0, total_committed_bb: 2.0, folded: false, all_in: false },
+                PublicPlayerState { stack_bb: 100.0, committed_this_street_bb: 0.0, total_committed_bb: 0.0, folded: false, all_in: false },
+            ],
+            button: 0,
+            current_player: 1,
+            pot_bb: 4.0,
+            current_bet_bb: 2.0,
+            min_raise_increment_bb: 2.0,
+            betting_history: vec![],
+        };
+        assert_eq!(state.validate(), Ok(()));
+    }
+}
