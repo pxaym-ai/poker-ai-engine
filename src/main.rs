@@ -11,6 +11,7 @@ mod strategy;
 mod game_state;
 mod strategy_bridge;
 mod cfr;
+mod information_set;
 
 use card::{Card, Rank, Suit};
 use evaluator::evaluate;
