@@ -1,3 +1,4 @@
+use crate::action_model::{ActionLikelihoodModel, ActionModelError, ObservedAction};
 use crate::card::Card;
 use crate::equity::EquityResult;
 use crate::pot_odds::{calculate_call_ev, PotOddsError, PotOddsResult};
@@ -50,6 +51,7 @@ pub struct RangeCallDecision {
 pub enum RangeCallDecisionError {
     Equity(RangeEquityError),
     RangeUpdate(RangeUpdateError),
+    ActionModel(ActionModelError),
     PotOdds(PotOddsError),
 }
 
@@ -153,6 +155,67 @@ pub fn evaluate_call_decision_after_actions(
         hole_cards,
         board,
         &updated_ranges,
+        simulations,
+        seed,
+        pot_before_call,
+        call_amount,
+    )
+}
+
+
+/// Generate action likelihoods from normalized hand-strength estimates, update each
+/// opponent's range, then calculate multiway equity and call EV.
+///
+/// `hand_strengths` must contain one [0, 1] value per combo in the corresponding
+/// opponent range. `observed_actions` contains the action observed from each
+/// opponent. The default model is a heuristic prior, not a population-calibrated model.
+pub fn evaluate_call_decision_with_action_model(
+    hole_cards: [Card; 2],
+    board: &[Card],
+    opponent_ranges: &[Vec<WeightedCombo>],
+    hand_strengths: &[Vec<f64>],
+    observed_actions: &[ObservedAction],
+    model: &ActionLikelihoodModel,
+    simulations: usize,
+    seed: u64,
+    pot_before_call: f64,
+    call_amount: f64,
+) -> Result<RangeCallDecision, RangeCallDecisionError> {
+    if opponent_ranges.len() != hand_strengths.len()
+        || opponent_ranges.len() != observed_actions.len()
+    {
+        return Err(RangeCallDecisionError::RangeUpdate(
+            RangeUpdateError::LikelihoodCountMismatch,
+        ));
+    }
+
+    let mut action_likelihoods = Vec::with_capacity(opponent_ranges.len());
+    for ((range, strengths), action) in opponent_ranges
+        .iter()
+        .zip(hand_strengths.iter())
+        .zip(observed_actions.iter())
+    {
+        if range.len() != strengths.len() {
+            return Err(RangeCallDecisionError::RangeUpdate(
+                RangeUpdateError::LikelihoodCountMismatch,
+            ));
+        }
+
+        let mut likelihoods = Vec::with_capacity(strengths.len());
+        for strength in strengths {
+            let likelihood = model
+                .likelihood(*action, *strength)
+                .map_err(RangeCallDecisionError::ActionModel)?;
+            likelihoods.push(likelihood);
+        }
+        action_likelihoods.push(likelihoods);
+    }
+
+    evaluate_call_decision_after_actions(
+        hole_cards,
+        board,
+        opponent_ranges,
+        &action_likelihoods,
         simulations,
         seed,
         pot_before_call,
@@ -365,6 +428,103 @@ mod tests {
             result,
             Err(RangeCallDecisionError::RangeUpdate(
                 RangeUpdateError::LikelihoodCountMismatch
+            ))
+        );
+    }
+
+
+    #[test]
+    fn action_model_generates_likelihoods_and_updates_range_before_ev() {
+        let hero = [c(Rank::Two, Suit::Clubs), c(Rank::Three, Suit::Clubs)];
+        let board = [
+            c(Rank::Two, Suit::Diamonds),
+            c(Rank::Three, Suit::Diamonds),
+            c(Rank::Seven, Suit::Spades),
+            c(Rank::Eight, Suit::Clubs),
+            c(Rank::Nine, Suit::Hearts),
+        ];
+        let range = vec![
+            WeightedCombo {
+                cards: [c(Rank::Four, Suit::Clubs), c(Rank::Five, Suit::Clubs)],
+                weight: 1.0,
+            },
+            WeightedCombo {
+                cards: [c(Rank::Ace, Suit::Spades), c(Rank::Ace, Suit::Hearts)],
+                weight: 1.0,
+            },
+        ];
+        let model = ActionLikelihoodModel::default();
+
+        let result = evaluate_call_decision_with_action_model(
+            hero,
+            &board,
+            &[range],
+            &[vec![0.1, 0.9]],
+            &[ObservedAction::Raise],
+            &model,
+            100,
+            53,
+            10.0,
+            5.0,
+        )
+        .unwrap();
+
+        assert_eq!(result.equity.equity, 1.0);
+        assert_eq!(result.recommendation, CallRecommendation::Call);
+    }
+
+    #[test]
+    fn action_model_decision_rejects_mismatched_strength_count() {
+        let hero = [c(Rank::Ace, Suit::Spades), c(Rank::King, Suit::Spades)];
+        let range = vec![WeightedCombo {
+            cards: [c(Rank::Queen, Suit::Hearts), c(Rank::Queen, Suit::Diamonds)],
+            weight: 1.0,
+        }];
+        let result = evaluate_call_decision_with_action_model(
+            hero,
+            &[],
+            &[range],
+            &[vec![]],
+            &[ObservedAction::Raise],
+            &ActionLikelihoodModel::default(),
+            10,
+            59,
+            10.0,
+            5.0,
+        );
+
+        assert_eq!(
+            result,
+            Err(RangeCallDecisionError::RangeUpdate(
+                RangeUpdateError::LikelihoodCountMismatch
+            ))
+        );
+    }
+
+    #[test]
+    fn action_model_decision_rejects_invalid_strength() {
+        let hero = [c(Rank::Ace, Suit::Spades), c(Rank::King, Suit::Spades)];
+        let range = vec![WeightedCombo {
+            cards: [c(Rank::Queen, Suit::Hearts), c(Rank::Queen, Suit::Diamonds)],
+            weight: 1.0,
+        }];
+        let result = evaluate_call_decision_with_action_model(
+            hero,
+            &[],
+            &[range],
+            &[vec![1.1]],
+            &[ObservedAction::Raise],
+            &ActionLikelihoodModel::default(),
+            10,
+            61,
+            10.0,
+            5.0,
+        );
+
+        assert_eq!(
+            result,
+            Err(RangeCallDecisionError::ActionModel(
+                ActionModelError::InvalidStrength
             ))
         );
     }
