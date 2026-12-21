@@ -1,7 +1,9 @@
 use crate::card::Card;
 use crate::equity::EquityResult;
 use crate::pot_odds::{calculate_call_ev, PotOddsError, PotOddsResult};
-use crate::range_equity::{calculate_equity_vs_range, RangeEquityError, WeightedCombo};
+use crate::range_equity::{
+    calculate_equity_vs_range, calculate_equity_vs_ranges, RangeEquityError, WeightedCombo,
+};
 
 /// Basic recommendation for a call decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +38,6 @@ pub fn evaluate_call_decision(
     })
 }
 
-/// Decision result when equity is calculated against a weighted opponent range.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RangeCallDecision {
     pub equity: EquityResult,
@@ -50,8 +51,7 @@ pub enum RangeCallDecisionError {
     PotOdds(PotOddsError),
 }
 
-/// Calculate weighted-range equity, then use that equity for the call EV decision.
-/// This is a simplified heads-up model with no rake or future-street betting.
+/// Calculate heads-up weighted-range equity and then evaluate call EV.
 pub fn evaluate_call_decision_vs_range(
     hole_cards: [Card; 2],
     board: &[Card],
@@ -65,6 +65,41 @@ pub fn evaluate_call_decision_vs_range(
         hole_cards,
         board,
         opponent_range,
+        simulations,
+        seed,
+    )
+    .map_err(RangeCallDecisionError::Equity)?;
+
+    let odds = calculate_call_ev(pot_before_call, call_amount, equity.equity)
+        .map_err(RangeCallDecisionError::PotOdds)?;
+
+    let recommendation = if odds.call_ev > 0.0 {
+        CallRecommendation::Call
+    } else {
+        CallRecommendation::Fold
+    };
+
+    Ok(RangeCallDecision {
+        equity,
+        odds,
+        recommendation,
+    })
+}
+
+/// Calculate multiway weighted-range equity and then evaluate call EV.
+pub fn evaluate_call_decision_vs_ranges(
+    hole_cards: [Card; 2],
+    board: &[Card],
+    opponent_ranges: &[Vec<WeightedCombo>],
+    simulations: usize,
+    seed: u64,
+    pot_before_call: f64,
+    call_amount: f64,
+) -> Result<RangeCallDecision, RangeCallDecisionError> {
+    let equity = calculate_equity_vs_ranges(
+        hole_cards,
+        board,
+        opponent_ranges,
         simulations,
         seed,
     )
@@ -184,6 +219,79 @@ mod tests {
         assert_eq!(
             result,
             Err(RangeCallDecisionError::Equity(RangeEquityError::EmptyRange))
+        );
+    }
+
+    #[test]
+    fn multiway_range_decision_recommends_call_for_positive_ev() {
+        let hero = [c(Rank::Two, Suit::Clubs), c(Rank::Three, Suit::Clubs)];
+        let board = [
+            c(Rank::Two, Suit::Diamonds),
+            c(Rank::Three, Suit::Diamonds),
+            c(Rank::Seven, Suit::Spades),
+            c(Rank::Eight, Suit::Clubs),
+            c(Rank::Nine, Suit::Hearts),
+        ];
+        let first = vec![WeightedCombo {
+            cards: [c(Rank::Four, Suit::Clubs), c(Rank::Five, Suit::Clubs)],
+            weight: 1.0,
+        }];
+        let second = vec![WeightedCombo {
+            cards: [c(Rank::Six, Suit::Clubs), c(Rank::Seven, Suit::Clubs)],
+            weight: 1.0,
+        }];
+
+        let result = evaluate_call_decision_vs_ranges(
+            hero, &board, &[first, second], 100, 29, 10.0, 5.0,
+        )
+        .unwrap();
+
+        assert_eq!(result.equity.equity, 1.0);
+        assert_eq!(result.recommendation, CallRecommendation::Call);
+        assert!(result.odds.call_ev > 0.0);
+    }
+
+    #[test]
+    fn multiway_range_decision_recommends_fold_for_negative_ev() {
+        let hero = [c(Rank::Two, Suit::Clubs), c(Rank::Three, Suit::Clubs)];
+        let board = [
+            c(Rank::Two, Suit::Diamonds),
+            c(Rank::Seven, Suit::Spades),
+            c(Rank::Eight, Suit::Clubs),
+            c(Rank::Nine, Suit::Hearts),
+            c(Rank::King, Suit::Diamonds),
+        ];
+        let first = vec![WeightedCombo {
+            cards: [c(Rank::Ace, Suit::Spades), c(Rank::Ace, Suit::Hearts)],
+            weight: 1.0,
+        }];
+        let second = vec![WeightedCombo {
+            cards: [c(Rank::Queen, Suit::Spades), c(Rank::Queen, Suit::Hearts)],
+            weight: 1.0,
+        }];
+
+        let result = evaluate_call_decision_vs_ranges(
+            hero, &board, &[first, second], 100, 37, 10.0, 5.0,
+        )
+        .unwrap();
+
+        assert_eq!(result.equity.equity, 0.0);
+        assert_eq!(result.recommendation, CallRecommendation::Fold);
+        assert!(result.odds.call_ev < 0.0);
+    }
+
+    #[test]
+    fn multiway_decision_rejects_zero_opponents() {
+        let hero = [c(Rank::Ace, Suit::Spades), c(Rank::King, Suit::Spades)];
+        let result = evaluate_call_decision_vs_ranges(
+            hero, &[], &[], 100, 41, 10.0, 5.0,
+        );
+
+        assert_eq!(
+            result,
+            Err(RangeCallDecisionError::Equity(
+                RangeEquityError::InvalidOpponentCount
+            ))
         );
     }
 }
