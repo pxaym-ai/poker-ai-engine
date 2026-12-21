@@ -4,6 +4,7 @@ use crate::pot_odds::{calculate_call_ev, PotOddsError, PotOddsResult};
 use crate::range_equity::{
     calculate_equity_vs_range, calculate_equity_vs_ranges, RangeEquityError, WeightedCombo,
 };
+use crate::range_update::{update_range_weights, RangeUpdateError};
 
 /// Basic recommendation for a call decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +49,7 @@ pub struct RangeCallDecision {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RangeCallDecisionError {
     Equity(RangeEquityError),
+    RangeUpdate(RangeUpdateError),
     PotOdds(PotOddsError),
 }
 
@@ -119,6 +121,43 @@ pub fn evaluate_call_decision_vs_ranges(
         odds,
         recommendation,
     })
+}
+
+
+/// Update each opponent's range using observed-action likelihoods, then calculate
+/// multiway equity and call EV. Likelihoods are supplied per combo by the caller.
+pub fn evaluate_call_decision_after_actions(
+    hole_cards: [Card; 2],
+    board: &[Card],
+    opponent_ranges: &[Vec<WeightedCombo>],
+    action_likelihoods: &[Vec<f64>],
+    simulations: usize,
+    seed: u64,
+    pot_before_call: f64,
+    call_amount: f64,
+) -> Result<RangeCallDecision, RangeCallDecisionError> {
+    if opponent_ranges.len() != action_likelihoods.len() {
+        return Err(RangeCallDecisionError::RangeUpdate(
+            RangeUpdateError::LikelihoodCountMismatch,
+        ));
+    }
+
+    let mut updated_ranges = Vec::with_capacity(opponent_ranges.len());
+    for (range, likelihoods) in opponent_ranges.iter().zip(action_likelihoods.iter()) {
+        let updated = update_range_weights(range, likelihoods)
+            .map_err(RangeCallDecisionError::RangeUpdate)?;
+        updated_ranges.push(updated);
+    }
+
+    evaluate_call_decision_vs_ranges(
+        hole_cards,
+        board,
+        &updated_ranges,
+        simulations,
+        seed,
+        pot_before_call,
+        call_amount,
+    )
 }
 
 #[cfg(test)]
@@ -278,6 +317,56 @@ mod tests {
         assert_eq!(result.equity.equity, 0.0);
         assert_eq!(result.recommendation, CallRecommendation::Fold);
         assert!(result.odds.call_ev < 0.0);
+    }
+
+    #[test]
+    fn observed_action_likelihoods_update_ranges_before_ev_calculation() {
+        let hero = [c(Rank::Two, Suit::Clubs), c(Rank::Three, Suit::Clubs)];
+        let board = [
+            c(Rank::Two, Suit::Diamonds),
+            c(Rank::Three, Suit::Diamonds),
+            c(Rank::Seven, Suit::Spades),
+            c(Rank::Eight, Suit::Clubs),
+            c(Rank::Nine, Suit::Hearts),
+        ];
+        let range = vec![
+            WeightedCombo {
+                cards: [c(Rank::Four, Suit::Clubs), c(Rank::Five, Suit::Clubs)],
+                weight: 1.0,
+            },
+            WeightedCombo {
+                cards: [c(Rank::Ace, Suit::Spades), c(Rank::Ace, Suit::Hearts)],
+                weight: 1.0,
+            },
+        ];
+
+        let result = evaluate_call_decision_after_actions(
+            hero, &board, &[range], &[vec![1.0, 0.0]], 100, 43, 10.0, 5.0,
+        )
+        .unwrap();
+
+        assert_eq!(result.equity.equity, 1.0);
+        assert_eq!(result.recommendation, CallRecommendation::Call);
+    }
+
+    #[test]
+    fn observed_action_likelihoods_reject_mismatched_combo_counts() {
+        let hero = [c(Rank::Ace, Suit::Spades), c(Rank::King, Suit::Spades)];
+        let range = vec![WeightedCombo {
+            cards: [c(Rank::Queen, Suit::Hearts), c(Rank::Queen, Suit::Diamonds)],
+            weight: 1.0,
+        }];
+
+        let result = evaluate_call_decision_after_actions(
+            hero, &[], &[range], &[vec![]], 100, 47, 10.0, 5.0,
+        );
+
+        assert_eq!(
+            result,
+            Err(RangeCallDecisionError::RangeUpdate(
+                RangeUpdateError::LikelihoodCountMismatch
+            ))
+        );
     }
 
     #[test]
