@@ -41,7 +41,9 @@ pub struct CfrTraversalResult {
 #[derive(Debug)]
 struct PendingUpdate {
     regret_deltas: Vec<f64>,
-    own_reach: Option<f64>,
+    strategy_weighted_sum: Vec<f64>,
+    own_reach_sum: f64,
+    history_count: u64,
 }
 
 /// One full-tree CFR pass for a single traversing player.
@@ -49,8 +51,8 @@ struct PendingUpdate {
 /// Updates are staged and applied only after the complete tree has been
 /// visited. This is essential when multiple histories share one information
 /// set: all counterfactual regret contributions are summed before the strategy
-/// can change. Average-strategy weight is recorded once per information set;
-/// perfect-recall histories must agree on the acting player's own reach.
+/// can change. Average-strategy weights are aggregated over histories using
+/// their mean own-reach realization weight.
 pub fn traverse_cfr(
     root: &CfrGameNode,
     player_count: usize,
@@ -68,12 +70,18 @@ pub fn traverse_cfr(
         &mut pending, &mut visited_nodes,
     )?;
 
-    // Apply average-strategy accumulation using the pre-update strategy,
-    // then apply the aggregated CFR+ regret deltas.
+    // Apply average-strategy accumulation and regret updates only after the
+    // complete pass. Distinct histories need not have identical own reach.
     for (key, update) in &pending {
-        if let Some(own_reach) = update.own_reach {
-            store.accumulate_strategy(*key, update.regret_deltas.len(), own_reach)?;
-        }
+        let average_reach = update.own_reach_sum / update.history_count as f64;
+        let strategy = if update.own_reach_sum > 0.0 {
+            update.strategy_weighted_sum.iter()
+                .map(|weight| weight / update.own_reach_sum)
+                .collect::<Vec<_>>()
+        } else {
+            store.current_strategy(*key, update.regret_deltas.len())?
+        };
+        store.accumulate_strategy_distribution(*key, &strategy, average_reach)?;
         store.apply_regret_deltas(*key, &update.regret_deltas)?;
     }
 
@@ -128,18 +136,20 @@ fn walk(
             if *player == traverser {
                 let entry = pending.entry(*information_set).or_insert_with(|| PendingUpdate {
                     regret_deltas: vec![0.0; actions.len()],
-                    own_reach: None,
+                    strategy_weighted_sum: vec![0.0; actions.len()],
+                    own_reach_sum: 0.0,
+                    history_count: 0,
                 });
                 if entry.regret_deltas.len() != actions.len() {
                     return Err(CfrTraversalError::InformationSet(
                         InformationSetError::ActionCountMismatch,
                     ));
                 }
-                match entry.own_reach {
-                    Some(previous) if (previous - reach[*player]).abs() > 1e-9 =>
-                        return Err(CfrTraversalError::InconsistentOwnReachInInformationSet),
-                    None => entry.own_reach = Some(reach[*player]),
-                    _ => {}
+                let own_reach = reach[*player];
+                entry.own_reach_sum += own_reach;
+                entry.history_count += 1;
+                for (sum, probability) in entry.strategy_weighted_sum.iter_mut().zip(&strategy) {
+                    *sum += own_reach * probability;
                 }
             }
 
