@@ -287,6 +287,40 @@ mod tests {
     }
 
     #[test]
+    fn shared_information_set_accepts_distinct_own_reach_histories() {
+        let shared = key(0, 77);
+        let shared_node = || CfrGameNode::Decision {
+            player: 0,
+            information_set: shared,
+            actions: vec![
+                CfrGameNode::Terminal { utilities: vec![1.0, -1.0] },
+                CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+            ],
+        };
+        let prior = key(0, 76);
+        let tree = CfrGameNode::Chance { outcomes: vec![
+            (0.5, Box::new(CfrGameNode::Decision {
+                player: 0,
+                information_set: prior,
+                actions: vec![
+                    shared_node(),
+                    CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+                ],
+            })),
+            (0.5, Box::new(shared_node())),
+        ]};
+        let mut store = InformationSetStore::new();
+        let result = traverse_cfr(&tree, 2, 0, &mut store).unwrap();
+        assert_eq!(result.updated_information_sets, 2);
+        let sums = {
+            // Average strategy is accumulated from the pre-update uniform
+            // policy with weighted mean own reach (0.5 and 1.0 => 0.75).
+            store.average_strategy(shared, 2).unwrap()
+        };
+        assert_eq!(sums, vec![0.5, 0.5]);
+    }
+
+    #[test]
     fn non_traverser_information_set_is_not_updated_for_traverser_pass() {
         let tree = CfrGameNode::Decision {
             player: 1, information_set: key(1, 9),
