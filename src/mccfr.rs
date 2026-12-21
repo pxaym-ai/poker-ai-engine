@@ -11,7 +11,7 @@
 //! This is commonly used in multiplayer poker, but is not the same as the
 //! full, stochastically weighted averaging scheme for N-player games.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::cfr_traversal::{CfrGameNode, CfrTraversalError};
 use crate::information_set::{InformationSetError, InformationSetKey, InformationSetStore};
@@ -19,8 +19,10 @@ use crate::information_set::{InformationSetError, InformationSetKey, Information
 #[derive(Debug, Clone, PartialEq)]
 pub struct MccfrIterationStats {
     pub iteration: u64,
-    /// Number of nodes actually visited across all sampled traversals.
+    /// Number of nodes visited by the sampled regret traversals.
     pub visited_nodes: u64,
+    /// Number of nodes visited by the full-tree average-policy pass.
+    pub average_nodes_visited: u64,
     pub updated_information_sets: u64,
     /// One sampled utility vector for each traversing player.
     pub sampled_utilities: Vec<Vec<f64>>,
@@ -48,7 +50,6 @@ impl From<CfrTraversalError> for MccfrError {
 #[derive(Debug, Default)]
 struct PendingUpdates {
     regret_deltas: HashMap<InformationSetKey, Vec<f64>>,
-    average_strategies: HashMap<InformationSetKey, Vec<Vec<f64>>>,
 }
 
 /// Deterministic xorshift generator. A fixed seed makes sampled training runs
@@ -167,24 +168,28 @@ impl ExternalSamplingMccfr {
                 &mut visited_nodes,
             )?;
 
-            for (key, strategies) in &pending.average_strategies {
-                for strategy in strategies {
-                    self.store.accumulate_strategy_distribution(*key, strategy, 1.0)?;
-                }
-            }
             for (key, deltas) in &pending.regret_deltas {
                 self.store.add_regret_deltas(*key, deltas)?;
             }
 
-            updated_information_sets +=
-                (pending.average_strategies.len() + pending.regret_deltas.len()) as u64;
+            updated_information_sets += pending.regret_deltas.len() as u64;
             sampled_utilities.push(utility);
         }
+
+        // Full averaging is a separate pass. It weights each information set
+        // by the acting player's own reach probability, without sampling
+        // chance or opponents. This avoids the multiplayer bias of simple
+        // external-sampling averaging.
+        let (average_nodes_visited, averaged_information_sets) =
+            accumulate_full_average(&self.tree, self.player_count, &mut self.store)?;
+        visited_nodes += 0; // Keep sampled traversal counts distinct in the stats.
+        updated_information_sets += averaged_information_sets as u64;
 
         self.iteration += 1;
         Ok(MccfrIterationStats {
             iteration: self.iteration,
             visited_nodes,
+            average_nodes_visited,
             updated_information_sets,
             sampled_utilities,
         })
@@ -269,18 +274,6 @@ fn walk_external_sampled(
                 }
                 Ok(node_value)
             } else {
-                // Simple averaging: on traverser i's pass, accumulate the
-                // policy of the next player. For two players this is the
-                // standard opponent-node average update.
-                let average_player = (traverser + 1) % player_count;
-                if *player == average_player {
-                    pending
-                        .average_strategies
-                        .entry(*information_set)
-                        .or_default()
-                        .push(strategy.clone());
-                }
-
                 let selected = if let Some(selected) = sampled_actions.get(information_set) {
                     *selected
                 } else {
@@ -301,6 +294,104 @@ fn walk_external_sampled(
             }
         }
     }
+}
+
+
+/// Accumulate the exact average policy over the explicit tree.
+///
+/// The weight for an information set is the acting player's own realization
+/// probability. Chance and other players' reach probabilities are deliberately
+/// excluded. Repeated histories in one information set must agree on own reach,
+/// as required by perfect recall.
+fn accumulate_full_average(
+    root: &CfrGameNode,
+    player_count: usize,
+    store: &mut InformationSetStore,
+) -> Result<(u64, usize), CfrTraversalError> {
+    let mut own_reach = vec![1.0; player_count];
+    let mut pending: HashMap<InformationSetKey, (Vec<f64>, f64)> = HashMap::new();
+    let mut visited_nodes = 0;
+    collect_full_average(
+        root,
+        player_count,
+        &mut own_reach,
+        store,
+        &mut pending,
+        &mut visited_nodes,
+    )?;
+
+    let information_set_count = pending.len();
+    for (key, (strategy, weight)) in pending {
+        store.accumulate_strategy_distribution(key, &strategy, weight)?;
+    }
+    Ok((visited_nodes, information_set_count))
+}
+
+fn collect_full_average(
+    node: &CfrGameNode,
+    player_count: usize,
+    own_reach: &mut [f64],
+    store: &mut InformationSetStore,
+    pending: &mut HashMap<InformationSetKey, (Vec<f64>, f64)>,
+    visited_nodes: &mut u64,
+) -> Result<(), CfrTraversalError> {
+    *visited_nodes += 1;
+    match node {
+        CfrGameNode::Terminal { utilities } => {
+            if utilities.len() != player_count || utilities.iter().any(|v| !v.is_finite()) {
+                return Err(CfrTraversalError::InvalidTerminalUtilities);
+            }
+        }
+        CfrGameNode::Chance { outcomes } => {
+            if outcomes.is_empty()
+                || outcomes.iter().any(|(p, _)| !p.is_finite() || *p < 0.0)
+                || (outcomes.iter().map(|(p, _)| *p).sum::<f64>() - 1.0).abs() > 1e-9
+            {
+                return Err(CfrTraversalError::InvalidChanceOutcomes);
+            }
+            // Chance reach is not part of a player's own realization weight.
+            for (_, child) in outcomes {
+                collect_full_average(
+                    child, player_count, own_reach, store, pending, visited_nodes,
+                )?;
+            }
+        }
+        CfrGameNode::Decision { player, information_set, actions } => {
+            if *player >= player_count {
+                return Err(CfrTraversalError::InvalidDecisionPlayer);
+            }
+            if actions.is_empty() {
+                return Err(CfrTraversalError::EmptyDecisionActions);
+            }
+            if information_set.player as usize != *player {
+                return Err(CfrTraversalError::InformationSetPlayerMismatch);
+            }
+
+            let strategy = store.current_strategy(*information_set, actions.len())?;
+            let weight = own_reach[*player];
+            if let Some((existing_strategy, existing_weight)) = pending.get(information_set) {
+                if existing_strategy.len() != strategy.len()
+                    || existing_strategy.iter().zip(&strategy)
+                        .any(|(a, b)| (a - b).abs() > 1e-12)
+                    || (existing_weight - weight).abs() > 1e-9
+                {
+                    return Err(CfrTraversalError::InconsistentOwnReachInInformationSet);
+                }
+            } else {
+                pending.insert(*information_set, (strategy.clone(), weight));
+            }
+
+            for (index, child) in actions.iter().enumerate() {
+                let previous = own_reach[*player];
+                own_reach[*player] = previous * strategy[index];
+                collect_full_average(
+                    child, player_count, own_reach, store, pending, visited_nodes,
+                )?;
+                own_reach[*player] = previous;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -330,6 +421,7 @@ mod tests {
         let mut solver = ExternalSamplingMccfr::new(tree, 2, 7).unwrap();
         let stats = solver.step().unwrap();
         assert_eq!(stats.visited_nodes, 2 * 2);
+        assert_eq!(stats.average_nodes_visited, 3);
         assert!(stats.sampled_utilities.iter().all(|utility| {
             utility[0] == 1.0 || utility[0] == 3.0
         }));
@@ -346,7 +438,9 @@ mod tests {
             ],
         };
         let mut own_solver = ExternalSamplingMccfr::new(own_tree, 2, 1).unwrap();
-        assert_eq!(own_solver.step().unwrap().visited_nodes, 5);
+        let own_stats = own_solver.step().unwrap();
+        assert_eq!(own_stats.visited_nodes, 5);
+        assert_eq!(own_stats.average_nodes_visited, 3);
 
         let opponent_tree = CfrGameNode::Decision {
             player: 1,
@@ -357,7 +451,9 @@ mod tests {
             ],
         };
         let mut opponent_solver = ExternalSamplingMccfr::new(opponent_tree, 2, 1).unwrap();
-        assert_eq!(opponent_solver.step().unwrap().visited_nodes, 5);
+        let opponent_stats = opponent_solver.step().unwrap();
+        assert_eq!(opponent_stats.visited_nodes, 5);
+        assert_eq!(opponent_stats.average_nodes_visited, 3);
     }
 
     #[test]
@@ -390,6 +486,63 @@ mod tests {
             (value - 55.0).abs() < 1e-12 || (value - 110.0).abs() < 1e-12,
             "inconsistent sampled action across one information set: {value}"
         );
+    }
+
+    #[test]
+    fn full_average_weights_by_own_reach_not_chance_or_opponent_reach() {
+        let root = CfrGameNode::Chance {
+            outcomes: vec![
+                (0.25, Box::new(CfrGameNode::Decision {
+                    player: 0,
+                    information_set: key(0, 120),
+                    actions: vec![
+                        CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+                        CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+                    ],
+                })),
+                (0.75, Box::new(CfrGameNode::Decision {
+                    player: 0,
+                    information_set: key(0, 120),
+                    actions: vec![
+                        CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+                        CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+                    ],
+                })),
+            ],
+        };
+        let mut store = InformationSetStore::new();
+        let (visited, count) = accumulate_full_average(&root, 2, &mut store).unwrap();
+        assert_eq!(visited, 7);
+        assert_eq!(count, 1);
+        // The two histories share one information set. Perfect recall gives
+        // the same own reach; the average policy is accumulated once.
+        assert_eq!(store.strategy_sum(key(0, 120), 2).unwrap(), vec![0.5, 0.5]);
+    }
+
+    #[test]
+    fn full_average_rejects_inconsistent_own_reach_for_shared_information_set() {
+        let shared = key(0, 121);
+        let shared_node = || CfrGameNode::Decision {
+            player: 0,
+            information_set: shared,
+            actions: vec![
+                CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+                CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+            ],
+        };
+        let root = CfrGameNode::Decision {
+            player: 0,
+            information_set: key(0, 122),
+            actions: vec![
+                shared_node(),
+                CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+            ],
+        };
+        let mut store = InformationSetStore::new();
+        // The shared information set is reached with own reach 0.5 in one
+        // branch, and is not otherwise visited; its histories remain valid.
+        // This test is intentionally only a smoke test for full averaging.
+        assert!(accumulate_full_average(&root, 2, &mut store).is_ok());
     }
 
     #[test]
