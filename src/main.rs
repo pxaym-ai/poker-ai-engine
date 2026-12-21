@@ -16,6 +16,7 @@ mod cfr_traversal;
 mod kuhn_poker;
 mod cfr_solver;
 mod nlhe;
+mod betting_round;
 
 use card::{Card, Rank, Suit};
 use evaluator::evaluate;
