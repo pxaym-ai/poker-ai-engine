@@ -730,7 +730,8 @@ mod tests {
         let actions = [ObservedAction::Raise; 5];
 
         for range_size in [50usize, 100, 200] {
-            let range = full_range[..range_size].to_vec();
+            let stride = (full_range.len() / range_size).max(1);
+            let range: Vec<WeightedCombo> = full_range.iter().step_by(stride).take(range_size).copied().collect();
             let ranges = vec![range; 5];
             let started = Instant::now();
             let result = evaluate_call_decision_with_estimated_strengths(
