@@ -897,7 +897,7 @@ mod tests {
                 info.player
             );
             assert!(
-                solver.store().strategy_sum(info, 2).unwrap().iter().sum::<f64>() > 0.0,
+                solver.store_mut().strategy_sum(info, 2).unwrap().iter().sum::<f64>() > 0.0,
                 "missing average strategy for player {}",
                 info.player
             );
