@@ -9,6 +9,7 @@ mod range_update;
 mod action_model;
 mod strategy;
 mod game_state;
+mod strategy_bridge;
 
 use card::{Card, Rank, Suit};
 use evaluator::evaluate;
