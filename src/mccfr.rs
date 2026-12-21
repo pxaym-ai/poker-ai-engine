@@ -60,8 +60,15 @@ struct XorShift64 {
 
 impl XorShift64 {
     fn new(seed: u64) -> Self {
+        // Scramble caller-provided seeds before using them as xorshift state.
+        // Small sequential seeds otherwise produce extremely small first
+        // outputs, biasing early chance/action samples toward the first branch.
+        let mut mixed = seed.wrapping_add(0x9E3779B97F4A7C15);
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D049BB133111EB);
+        mixed ^= mixed >> 31;
         Self {
-            state: if seed == 0 { 0x9E3779B97F4A7C15 } else { seed },
+            state: if mixed == 0 { 0x9E3779B97F4A7C15 } else { mixed },
         }
     }
 
