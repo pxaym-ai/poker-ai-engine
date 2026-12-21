@@ -717,6 +717,9 @@ mod tests {
 
         let full_range: Vec<WeightedCombo> = (0..deck.len())
             .flat_map(|i| ((i + 1)..deck.len()).map(move |j| (i, j)))
+            // Spread combos across the deck so multiway blockers do not exhaust
+            // a narrow cluster of highly overlapping starting combinations.
+            .step_by(4)
             .take(200)
             .map(|(i, j)| WeightedCombo {
                 cards: [deck[i], deck[j]],
