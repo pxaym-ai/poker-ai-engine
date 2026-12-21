@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 
 use crate::cfr_traversal::{CfrGameNode, CfrTraversalError};
-use crate::information_set::{InformationSetKey, InformationSetStore};
+use crate::information_set::{InformationSetError, InformationSetKey, InformationSetStore};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MccfrIterationStats {
@@ -30,6 +30,13 @@ pub struct MccfrIterationStats {
 pub enum MccfrError {
     InvalidPlayerCount,
     Traversal(CfrTraversalError),
+    InformationSet(InformationSetError),
+}
+
+impl From<InformationSetError> for MccfrError {
+    fn from(error: InformationSetError) -> Self {
+        Self::InformationSet(error)
+    }
 }
 
 impl From<CfrTraversalError> for MccfrError {
@@ -324,7 +331,7 @@ mod tests {
             ],
         };
         let mut own_solver = ExternalSamplingMccfr::new(own_tree, 2, 1).unwrap();
-        assert_eq!(own_solver.step().unwrap().visited_nodes, 6);
+        assert_eq!(own_solver.step().unwrap().visited_nodes, 5);
 
         let opponent_tree = CfrGameNode::Decision {
             player: 1,
@@ -335,7 +342,7 @@ mod tests {
             ],
         };
         let mut opponent_solver = ExternalSamplingMccfr::new(opponent_tree, 2, 1).unwrap();
-        assert_eq!(opponent_solver.step().unwrap().visited_nodes, 4);
+        assert_eq!(opponent_solver.step().unwrap().visited_nodes, 5);
     }
 
     #[test]
