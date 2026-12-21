@@ -50,7 +50,7 @@ impl BettingRoundState {
         current_bet_bb: f64,
         min_raise_increment_bb: f64,
     ) -> Result<Self, BettingRoundError> {
-        if !(2..=6).contains(&players.len()) {
+        if !(2..=9).contains(&players.len()) {
             return Err(BettingRoundError::InvalidPlayerCount);
         }
         if button >= players.len() || first_actor >= players.len() {
@@ -367,4 +367,13 @@ mod tests {
         round.apply_action(0, PlayerAction::BetTo(2.0)).unwrap();
         assert_eq!(round.apply_action(0, PlayerAction::RaiseTo(4.0)), Err(BettingRoundError::WrongActor));
     }
+    #[test]
+    fn nine_player_betting_round_is_supported() {
+        let players = vec![player(100.0, 0.0, false, false); 9];
+        let round = BettingRoundState::new(players, 8, 0, 0.0, 0.0, 1.0).unwrap();
+        assert_eq!(round.button(), 8);
+        assert_eq!(round.current_player(), Some(0));
+        assert_eq!(round.active_player_count(), 9);
+    }
+
 }
