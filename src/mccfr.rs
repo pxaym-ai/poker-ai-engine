@@ -610,10 +610,11 @@ mod tests {
         // in counterfactual regret. With uniform opponent play, the result is
         // [-0.5, +0.5] for player 0's information set.
         let mut exact_store = InformationSetStore::new();
+        exact_store.add_regret_deltas(opponent, &[3.0, 1.0]).unwrap();
         crate::cfr_traversal::traverse_cfr(&tree, 2, 0, &mut exact_store).unwrap();
         let exact = exact_store.regret_sum_snapshot()[&target].clone();
-        assert!((exact[0] + 0.5).abs() < 1e-12, "exact: {exact:?}");
-        assert!((exact[1] - 0.5).abs() < 1e-12, "exact: {exact:?}");
+        assert!((exact[0] + 0.75).abs() < 1e-12, "exact: {exact:?}");
+        assert!((exact[1] - 0.75).abs() < 1e-12, "exact: {exact:?}");
 
         // Independent seeds estimate the external-sampling regret increment.
         // Its sample mean must converge to the exact full-tree increment.
@@ -621,6 +622,7 @@ mod tests {
         let mut estimated = [0.0_f64; 2];
         for seed in 1..=SAMPLES as u64 {
             let mut solver = ExternalSamplingMccfr::new(tree.clone(), 2, seed).unwrap();
+            solver.store_mut().add_regret_deltas(opponent, &[3.0, 1.0]).unwrap();
             solver.step().unwrap();
             let regret = solver.store().regret_sum_snapshot()[&target].clone();
             estimated[0] += regret[0];
