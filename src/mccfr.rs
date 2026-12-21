@@ -146,8 +146,14 @@ impl ExternalSamplingMccfr {
 
     /// Execute one iteration and return sampled per-player utilities.
     pub fn step(&mut self) -> Result<MccfrIterationStats, MccfrError> {
+        // Average the profile that is about to generate this iteration's
+        // regret updates. Averaging after traversal would record the
+        // post-update profile instead of the profile used for this iteration.
+        let (average_nodes_visited, averaged_information_sets) =
+            accumulate_full_average(&self.tree, self.player_count, &mut self.store)?;
+
         let mut visited_nodes = 0;
-        let mut updated_information_sets = 0;
+        let mut updated_information_sets = averaged_information_sets as u64;
         let mut sampled_utilities = Vec::with_capacity(self.player_count);
 
         for traverser in 0..self.player_count {
@@ -174,14 +180,6 @@ impl ExternalSamplingMccfr {
             updated_information_sets += pending.regret_deltas.len() as u64;
             sampled_utilities.push(utility);
         }
-
-        // Full averaging is a separate pass. It weights each information set
-        // by the acting player's own reach probability, without sampling
-        // chance or opponents. This avoids the multiplayer bias of simple
-        // external-sampling averaging.
-        let (average_nodes_visited, averaged_information_sets) =
-            accumulate_full_average(&self.tree, self.player_count, &mut self.store)?;
-        updated_information_sets += averaged_information_sets as u64;
 
         self.iteration += 1;
         Ok(MccfrIterationStats {
