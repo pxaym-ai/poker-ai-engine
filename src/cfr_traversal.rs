@@ -42,8 +42,8 @@ pub struct CfrTraversalResult {
 struct PendingUpdate {
     regret_deltas: Vec<f64>,
     strategy_weighted_sum: Vec<f64>,
-    own_reach_sum: f64,
-    history_count: u64,
+    own_reach_weighted_sum: f64,
+    external_reach_sum: f64,
 }
 
 /// One full-tree CFR pass for a single traversing player.
@@ -73,10 +73,12 @@ pub fn traverse_cfr(
     // Apply average-strategy accumulation and regret updates only after the
     // complete pass. Distinct histories need not have identical own reach.
     for (key, update) in &pending {
-        let average_reach = update.own_reach_sum / update.history_count as f64;
-        let strategy = if update.own_reach_sum > 0.0 {
+        let average_reach = if update.external_reach_sum > 0.0 {
+            update.own_reach_weighted_sum / update.external_reach_sum
+        } else { 0.0 };
+        let strategy = if update.own_reach_weighted_sum > 0.0 {
             update.strategy_weighted_sum.iter()
-                .map(|weight| weight / update.own_reach_sum)
+                .map(|weight| weight / update.own_reach_weighted_sum)
                 .collect::<Vec<_>>()
         } else {
             store.current_strategy(*key, update.regret_deltas.len())?
@@ -137,8 +139,8 @@ fn walk(
                 let entry = pending.entry(*information_set).or_insert_with(|| PendingUpdate {
                     regret_deltas: vec![0.0; actions.len()],
                     strategy_weighted_sum: vec![0.0; actions.len()],
-                    own_reach_sum: 0.0,
-                    history_count: 0,
+                    own_reach_weighted_sum: 0.0,
+                    external_reach_sum: 0.0,
                 });
                 if entry.regret_deltas.len() != actions.len() {
                     return Err(CfrTraversalError::InformationSet(
@@ -146,10 +148,15 @@ fn walk(
                     ));
                 }
                 let own_reach = reach[*player];
-                entry.own_reach_sum += own_reach;
-                entry.history_count += 1;
+                let external_reach = chance_reach
+                    * reach.iter().enumerate()
+                        .filter(|(p, _)| *p != traverser)
+                        .map(|(_, probability)| *probability)
+                        .product::<f64>();
+                entry.own_reach_weighted_sum += external_reach * own_reach;
+                entry.external_reach_sum += external_reach;
                 for (sum, probability) in entry.strategy_weighted_sum.iter_mut().zip(&strategy) {
-                    *sum += own_reach * probability;
+                    *sum += external_reach * own_reach * probability;
                 }
             }
 
