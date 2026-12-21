@@ -152,7 +152,7 @@ mod tests {
         let mut node = CfrNode::new(2).unwrap();
         node.update_regrets(&[3.0, 0.0], 0.0).unwrap();
         node.accumulate_strategy(0.25).unwrap();
-        node.update_regrets(&[0.0, 3.0], 0.0).unwrap();
+        node.update_regrets(&[-10.0, 3.0], 0.0).unwrap();
         node.accumulate_strategy(0.75).unwrap();
         let average = node.average_strategy();
         assert!((average[0] + average[1] - 1.0).abs() < 1e-12);
