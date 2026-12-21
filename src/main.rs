@@ -8,6 +8,7 @@ mod street;
 mod range_update;
 mod action_model;
 mod strategy;
+mod game_state;
 
 use card::{Card, Rank, Suit};
 use evaluator::evaluate;
