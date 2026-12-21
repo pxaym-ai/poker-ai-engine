@@ -1,0 +1,185 @@
+use crate::nlhe::PublicPlayerState;
+
+const EPSILON: f64 = 1e-9;
+
+/// One contribution layer of the pot. Contributions from folded players remain
+/// in the amount, but only non-folded contributors may win this layer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SidePot {
+    pub amount_bb: f64,
+    /// Contribution cap that defines the upper edge of this layer.
+    pub cap_bb: f64,
+    pub eligible_players: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidePotError {
+    InvalidPlayerCount,
+    InvalidContribution,
+    NoEligiblePlayerForPot,
+}
+
+/// Split total contributions into the main pot and any side pots.
+///
+/// The input must contain each seated player's total committed amount for the
+/// hand (antes included). Folded players still contribute chips to pot amounts,
+/// but are excluded from the eligible winner list. This function does not
+/// apply rake, award pots, or refund uncalled bets.
+pub fn calculate_side_pots(
+    players: &[PublicPlayerState],
+) -> Result<Vec<SidePot>, SidePotError> {
+    if !(2..=9).contains(&players.len()) {
+        return Err(SidePotError::InvalidPlayerCount);
+    }
+
+    for player in players {
+        if !player.total_committed_bb.is_finite() || player.total_committed_bb < 0.0 {
+            return Err(SidePotError::InvalidContribution);
+        }
+    }
+
+    let mut levels: Vec<f64> = players
+        .iter()
+        .map(|player| player.total_committed_bb)
+        .filter(|amount| *amount > EPSILON)
+        .collect();
+    levels.sort_by(f64::total_cmp);
+    levels.dedup_by(|left, right| (*left - *right).abs() <= EPSILON);
+
+    let mut pots = Vec::with_capacity(levels.len());
+    let mut previous_level = 0.0;
+
+    for level in levels {
+        let contributors: Vec<usize> = players
+            .iter()
+            .enumerate()
+            .filter_map(|(index, player)| {
+                (player.total_committed_bb + EPSILON >= level).then_some(index)
+            })
+            .collect();
+
+        let eligible_players: Vec<usize> = contributors
+            .iter()
+            .copied()
+            .filter(|&index| !players[index].folded)
+            .collect();
+
+        if eligible_players.is_empty() {
+            return Err(SidePotError::NoEligiblePlayerForPot);
+        }
+
+        let amount_bb = (level - previous_level) * contributors.len() as f64;
+        if amount_bb > EPSILON {
+            pots.push(SidePot {
+                amount_bb,
+                cap_bb: level,
+                eligible_players,
+            });
+        }
+        previous_level = level;
+    }
+
+    Ok(pots)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn player(total: f64, folded: bool) -> PublicPlayerState {
+        PublicPlayerState {
+            stack_bb: 0.0,
+            committed_this_street_bb: 0.0,
+            total_committed_bb: total,
+            folded,
+            all_in: !folded,
+        }
+    }
+
+    fn assert_pot(pot: &SidePot, amount: f64, cap: f64, eligible: &[usize]) {
+        assert!((pot.amount_bb - amount).abs() < EPSILON);
+        assert!((pot.cap_bb - cap).abs() < EPSILON);
+        assert_eq!(pot.eligible_players, eligible);
+    }
+
+    #[test]
+    fn creates_main_pot_and_single_player_side_pot() {
+        let players = [player(100.0, false), player(50.0, false), player(50.0, true)];
+        let pots = calculate_side_pots(&players).unwrap();
+
+        assert_eq!(pots.len(), 2);
+        assert_pot(&pots[0], 150.0, 50.0, &[0, 1]);
+        assert_pot(&pots[1], 50.0, 100.0, &[0]);
+        assert!((pots.iter().map(|pot| pot.amount_bb).sum::<f64>() - 200.0).abs() < EPSILON);
+    }
+
+    #[test]
+    fn creates_multiple_side_pots_for_different_all_in_stacks() {
+        let players = [player(100.0, false), player(75.0, false), player(50.0, false)];
+        let pots = calculate_side_pots(&players).unwrap();
+
+        assert_eq!(pots.len(), 3);
+        assert_pot(&pots[0], 150.0, 50.0, &[0, 1, 2]);
+        assert_pot(&pots[1], 50.0, 75.0, &[0, 1]);
+        assert_pot(&pots[2], 25.0, 100.0, &[0]);
+    }
+
+    #[test]
+    fn folded_contributions_remain_in_the_pot_but_cannot_win() {
+        let players = [player(100.0, false), player(100.0, false), player(50.0, true)];
+        let pots = calculate_side_pots(&players).unwrap();
+
+        assert_eq!(pots.len(), 2);
+        assert_pot(&pots[0], 150.0, 50.0, &[0, 1]);
+        assert_pot(&pots[1], 100.0, 100.0, &[0, 1]);
+    }
+
+    #[test]
+    fn single_remaining_player_is_eligible_for_all_contribution_layers() {
+        let players = [player(100.0, false), player(100.0, true), player(40.0, true)];
+        let pots = calculate_side_pots(&players).unwrap();
+
+        assert_eq!(pots.len(), 2);
+        assert_pot(&pots[0], 120.0, 40.0, &[0]);
+        assert_pot(&pots[1], 120.0, 100.0, &[0]);
+    }
+
+    #[test]
+    fn zero_contributions_produce_no_pots() {
+        let players = [player(0.0, false), player(0.0, false)];
+        assert!(calculate_side_pots(&players).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_invalid_contributions() {
+        let players = [player(10.0, false), player(f64::NAN, false)];
+        assert_eq!(
+            calculate_side_pots(&players),
+            Err(SidePotError::InvalidContribution)
+        );
+    }
+
+    #[test]
+    fn rejects_a_contribution_layer_with_no_eligible_winner() {
+        let players = [player(100.0, true), player(50.0, false)];
+        assert_eq!(
+            calculate_side_pots(&players),
+            Err(SidePotError::NoEligiblePlayerForPot)
+        );
+    }
+
+    #[test]
+    fn supports_nine_player_contribution_layers() {
+        let players = [
+            player(100.0, false), player(90.0, false), player(80.0, false),
+            player(70.0, false), player(60.0, false), player(50.0, false),
+            player(40.0, false), player(30.0, false), player(20.0, false),
+        ];
+        let pots = calculate_side_pots(&players).unwrap();
+
+        assert_eq!(pots.len(), 9);
+        assert!((pots.iter().map(|pot| pot.amount_bb).sum::<f64>() - 540.0).abs() < EPSILON);
+        assert_eq!(pots[0].eligible_players.len(), 9);
+        assert_eq!(pots[8].eligible_players, vec![0]);
+    }
+}
