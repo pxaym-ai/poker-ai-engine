@@ -131,11 +131,14 @@ impl BettingRoundState {
             if self.raise_rights[actor] && max_to > self.current_bet_bb + EPSILON {
                 let minimum_raise_to = self.current_bet_bb + self.min_raise_increment_bb;
                 if max_to + EPSILON >= minimum_raise_to {
-                    actions.push(PlayerAction::RaiseTo(minimum_raise_to.min(max_to)));
+                    actions.push(PlayerAction::RaiseTo(minimum_raise_to));
                 }
-                // A short all-in raise is legal even when it is below the
-                // normal minimum raise; it does not reopen raising for others.
-                if max_to > self.current_bet_bb + EPSILON {
+                // Include an all-in only when it is a distinct size. A short
+                // all-in raise is legal but does not reopen raising for others.
+                if max_to > self.current_bet_bb + EPSILON
+                    && ((max_to + EPSILON < minimum_raise_to)
+                        || (max_to > minimum_raise_to + EPSILON))
+                {
                     actions.push(PlayerAction::AllIn);
                 }
             }
@@ -146,11 +149,11 @@ impl BettingRoundState {
                 if max_to + EPSILON >= minimum_bet_to {
                     actions.push(PlayerAction::BetTo(minimum_bet_to.min(max_to)));
                 }
-                if max_to > minimum_bet_to + EPSILON {
-                    actions.push(PlayerAction::AllIn);
-                } else if max_to <= minimum_bet_to + EPSILON {
+                if max_to > minimum_bet_to + EPSILON
+                    || max_to + EPSILON < minimum_bet_to
+                {
                     // A stack shorter than the minimum opening bet may still
-                    // be wagered all-in.
+                    // be wagered all-in; avoid duplicating an exact min bet.
                     actions.push(PlayerAction::AllIn);
                 }
             }
@@ -184,7 +187,8 @@ impl BettingRoundState {
             PlayerAction::Call => {
                 let amount = (self.current_bet_bb - player.committed_this_street_bb)
                     .max(0.0).min(player.stack_bb);
-                commit(player, amount);
+                let committed = commit(player, amount);
+                self.pot_bb += committed;
             }
             PlayerAction::BetTo(target) | PlayerAction::RaiseTo(target) => {
                 let amount = target - player.committed_this_street_bb;
@@ -253,12 +257,13 @@ impl BettingRoundState {
     }
 }
 
-fn commit(player: &mut PublicPlayerState, amount: f64) {
+fn commit(player: &mut PublicPlayerState, amount: f64) -> f64 {
     let committed = amount.min(player.stack_bb);
     player.stack_bb = (player.stack_bb - committed).max(0.0);
     player.committed_this_street_bb += committed;
     player.total_committed_bb += committed;
     player.all_in = player.stack_bb <= EPSILON;
+    committed
 }
 
 fn same_action(left: PlayerAction, right: PlayerAction) -> bool {
