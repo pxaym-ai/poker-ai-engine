@@ -92,6 +92,22 @@ impl CfrNode {
         Ok(())
     }
 
+    /// Apply already-computed counterfactual regret increments.
+    /// This is used by batched tree traversal so all histories in an
+    /// information set are aggregated before regret matching changes.
+    pub fn apply_regret_deltas(&mut self, deltas: &[f64]) -> Result<(), CfrError> {
+        if deltas.len() != self.action_count() {
+            return Err(CfrError::ActionCountMismatch);
+        }
+        if deltas.iter().any(|value| !value.is_finite()) {
+            return Err(CfrError::InvalidUtility);
+        }
+        for (regret, delta) in self.regret_sum.iter_mut().zip(deltas) {
+            *regret = (*regret + delta).max(0.0);
+        }
+        Ok(())
+    }
+
     /// Return the normalized average strategy accumulated so far.
     /// Before any accumulation, falls back to the current regret-matched strategy.
     pub fn average_strategy(&self) -> Vec<f64> {
