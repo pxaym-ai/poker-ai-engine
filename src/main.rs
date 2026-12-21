@@ -5,6 +5,7 @@ mod pot_odds;
 mod decision;
 mod range_equity;
 mod street;
+mod range_update;
 
 use card::{Card, Rank, Suit};
 use evaluator::evaluate;
