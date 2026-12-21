@@ -731,8 +731,19 @@ mod tests {
 
         for range_size in [50usize, 100, 200] {
             let stride = (full_range.len() / range_size).max(1);
-            let range: Vec<WeightedCombo> = full_range.iter().step_by(stride).take(range_size).copied().collect();
-            let ranges = vec![range; 5];
+            // Give each opponent a different deterministic window into the
+            // complete combo universe to avoid identical narrow ranges.
+            let ranges: Vec<Vec<WeightedCombo>> = (0..5)
+                .map(|opponent_index| {
+                    let start = (opponent_index * range_size) % full_range.len();
+                    (0..range_size)
+                        .map(|offset| {
+                            let index = (start + offset * stride) % full_range.len();
+                            full_range[index]
+                        })
+                        .collect()
+                })
+                .collect();
             let started = Instant::now();
             let result = evaluate_call_decision_with_estimated_strengths(
                 hero,
