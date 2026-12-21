@@ -2,11 +2,12 @@ mod card;
 mod evaluator;
 mod equity;
 mod pot_odds;
+mod decision;
 
 use card::{Card, Rank, Suit};
 use evaluator::evaluate;
 use equity::calculate_equity;
-use pot_odds::calculate_call_ev;
+use decision::{evaluate_call_decision, CallRecommendation};
 
 fn main() {
     println!("================================");
@@ -37,7 +38,7 @@ fn main() {
         Err(error) => println!("Evaluation Error: {:?}", error),
     }
 
-    println!("\nEquity + Pot Odds Decision Test:");
+    println!("\nEquity + Decision Test:");
 
     // Example scenario: Hero holds A♠ K♠ on a Q♠ J♠ 2♦ flop.
     let hole_cards = [
@@ -63,21 +64,19 @@ fn main() {
             println!("Showdown Equity: {:.2}%", equity_result.equity * 100.0);
             println!("Simulations: {}", equity_result.simulations);
 
-            match calculate_call_ev(pot_before_call, call_amount, equity_result.equity) {
-                Ok(ev_result) => {
-                    println!("Pot Before Call: {:.2} BB", ev_result.pot_before_call);
-                    println!("Call Amount: {:.2} BB", ev_result.call_amount);
-                    println!("Required Equity: {:.2}%", ev_result.required_equity * 100.0);
-                    println!("Call EV: {:+.2} BB", ev_result.call_ev);
-                    if ev_result.call_ev > 0.0 {
-                        println!("Result: Positive-EV call in this simplified model.");
-                    } else if ev_result.call_ev < 0.0 {
-                        println!("Result: Negative-EV call in this simplified model.");
-                    } else {
-                        println!("Result: Break-even call in this simplified model.");
+            match evaluate_call_decision(pot_before_call, call_amount, equity_result.equity) {
+                Ok(decision) => {
+                    println!("Pot Before Call: {:.2} BB", decision.odds.pot_before_call);
+                    println!("Call Amount: {:.2} BB", decision.odds.call_amount);
+                    println!("Required Equity: {:.2}%", decision.odds.required_equity * 100.0);
+                    println!("Call EV: {:+.2} BB", decision.odds.call_ev);
+                    match decision.recommendation {
+                        CallRecommendation::Call => println!("Recommendation: CALL"),
+                        CallRecommendation::Fold => println!("Recommendation: FOLD"),
                     }
+                    println!("Note: Simplified model; excludes rake and future-street betting.");
                 }
-                Err(error) => println!("Pot Odds Error: {:?}", error),
+                Err(error) => println!("Decision Error: {:?}", error),
             }
         }
         Err(error) => println!("Equity Calculation Error: {:?}", error),
