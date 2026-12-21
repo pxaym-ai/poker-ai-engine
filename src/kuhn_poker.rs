@@ -106,6 +106,89 @@ pub fn evaluate_kuhn_average_strategy(
     evaluate_node(tree, 2, store)
 }
 
+/// Exact Kuhn Poker exploitability, computed by enumerating all 64 pure
+/// deterministic policies for each player's six information sets. The result
+/// is NashConv/2, in ante-chip utility units.
+pub fn evaluate_kuhn_exploitability(
+    tree: &CfrGameNode,
+    store: &mut InformationSetStore,
+) -> Result<f64, CfrTraversalError> {
+    let current = evaluate_kuhn_average_strategy(tree, store)?;
+    let mut best_response_zero = f64::NEG_INFINITY;
+    let mut best_response_one = f64::NEG_INFINITY;
+
+    for mask in 0u64..64 {
+        let utility = evaluate_with_pure_policy(tree, store, 0, mask)?;
+        best_response_zero = best_response_zero.max(utility[0]);
+    }
+    for mask in 0u64..64 {
+        let utility = evaluate_with_pure_policy(tree, store, 1, mask)?;
+        best_response_one = best_response_one.max(utility[1]);
+    }
+
+    let nash_conv = (best_response_zero - current[0])
+        + (best_response_one - current[1]);
+    Ok((nash_conv / 2.0).max(0.0))
+}
+
+fn evaluate_with_pure_policy(
+    node: &CfrGameNode,
+    store: &mut InformationSetStore,
+    best_response_player: usize,
+    policy_mask: u64,
+) -> Result<Vec<f64>, CfrTraversalError> {
+    match node {
+        CfrGameNode::Terminal { utilities } => {
+            if utilities.len() != 2 || utilities.iter().any(|value| !value.is_finite()) {
+                return Err(CfrTraversalError::InvalidTerminalUtilities);
+            }
+            Ok(utilities.clone())
+        }
+        CfrGameNode::Chance { outcomes } => {
+            if outcomes.is_empty()
+                || outcomes.iter().any(|(probability, _)| !probability.is_finite() || *probability < 0.0)
+                || (outcomes.iter().map(|(probability, _)| probability).sum::<f64>() - 1.0).abs() > 1e-9
+            {
+                return Err(CfrTraversalError::InvalidChanceOutcomes);
+            }
+            let mut expected = vec![0.0; 2];
+            for (probability, child) in outcomes {
+                let values = evaluate_with_pure_policy(child, store, best_response_player, policy_mask)?;
+                for player in 0..2 { expected[player] += probability * values[player]; }
+            }
+            Ok(expected)
+        }
+        CfrGameNode::Decision { player, information_set, actions } => {
+            if *player >= 2 { return Err(CfrTraversalError::InvalidDecisionPlayer); }
+            if actions.is_empty() { return Err(CfrTraversalError::EmptyDecisionActions); }
+            if information_set.player as usize != *player {
+                return Err(CfrTraversalError::InformationSetPlayerMismatch);
+            }
+            if *player == best_response_player {
+                let stage = match information_set.betting_history_bucket {
+                    1 | 2 => 0,
+                    3 | 4 => 1,
+                    _ => return Err(CfrTraversalError::InvalidDecisionPlayer),
+                };
+                let policy_index = information_set.private_hand_bucket as usize * 2 + stage;
+                if policy_index >= 6 { return Err(CfrTraversalError::InvalidDecisionPlayer); }
+                let action = ((policy_mask >> policy_index) & 1) as usize;
+                if action >= actions.len() { return Err(CfrTraversalError::EmptyDecisionActions); }
+                evaluate_with_pure_policy(&actions[action], store, best_response_player, policy_mask)
+            } else {
+                let strategy = store.average_strategy(*information_set, actions.len())
+                    .map_err(CfrTraversalError::InformationSet)?;
+                let mut expected = vec![0.0; 2];
+                for (index, child) in actions.iter().enumerate() {
+                    let values = evaluate_with_pure_policy(child, store, best_response_player, policy_mask)?;
+                    for player in 0..2 { expected[player] += strategy[index] * values[player]; }
+                }
+                Ok(expected)
+            }
+        }
+    }
+}
+
 fn evaluate_node(
     node: &CfrGameNode,
     player_count: usize,
@@ -182,5 +265,7 @@ mod tests {
         let utilities = evaluate_kuhn_average_strategy(&tree, &mut store).unwrap();
         assert!((utilities[0] + 1.0 / 18.0).abs() < 0.015, "P0 utility: {}", utilities[0]);
         assert!((utilities[0] + utilities[1]).abs() < 1e-10);
+        let exploitability = evaluate_kuhn_exploitability(&tree, &mut store).unwrap();
+        assert!(exploitability < 0.015, "exploitability: {}", exploitability);
     }
 }
