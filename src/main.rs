@@ -15,6 +15,7 @@ mod information_set;
 mod cfr_traversal;
 mod kuhn_poker;
 mod cfr_solver;
+mod mccfr;
 mod nlhe;
 mod betting_round;
 mod hand_setup;
