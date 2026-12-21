@@ -7,6 +7,7 @@ mod range_equity;
 mod street;
 mod range_update;
 mod action_model;
+mod strategy;
 
 use card::{Card, Rank, Suit};
 use evaluator::evaluate;
