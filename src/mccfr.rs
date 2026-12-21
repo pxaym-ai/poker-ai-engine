@@ -606,15 +606,21 @@ mod tests {
             ],
         };
 
-        // Exact full-tree CFR: chance and opponent reach are both included
-        // in counterfactual regret. With uniform opponent play, the result is
-        // [-0.5, +0.5] for player 0's information set.
+        // Seed the target regrets equally so CFR+'s zero-floor does not
+        // truncate the negative increment. Subtracting this baseline lets us
+        // compare the raw per-iteration regret increments with vanilla MCCFR.
+        let baseline = [10.0, 10.0];
         let mut exact_store = InformationSetStore::new();
         exact_store.add_regret_deltas(opponent, &[3.0, 1.0]).unwrap();
+        exact_store.add_regret_deltas(target, &baseline).unwrap();
         crate::cfr_traversal::traverse_cfr(&tree, 2, 0, &mut exact_store).unwrap();
-        let exact = exact_store.regret_sum_snapshot()[&target].clone();
-        assert!((exact[0] + 0.75).abs() < 1e-12, "exact: {exact:?}");
-        assert!((exact[1] - 0.75).abs() < 1e-12, "exact: {exact:?}");
+        let exact_total = exact_store.regret_sum_snapshot()[&target].clone();
+        let exact = [
+            exact_total[0] - baseline[0],
+            exact_total[1] - baseline[1],
+        ];
+        assert!((exact[0] + 0.75).abs() < 1e-12, "exact delta: {exact:?}");
+        assert!((exact[1] - 0.75).abs() < 1e-12, "exact delta: {exact:?}");
 
         // Independent seeds estimate the external-sampling regret increment.
         // Its sample mean must converge to the exact full-tree increment.
@@ -623,10 +629,11 @@ mod tests {
         for seed in 1..=SAMPLES as u64 {
             let mut solver = ExternalSamplingMccfr::new(tree.clone(), 2, seed).unwrap();
             solver.store_mut().add_regret_deltas(opponent, &[3.0, 1.0]).unwrap();
+            solver.store_mut().add_regret_deltas(target, &baseline).unwrap();
             solver.step().unwrap();
             let regret = solver.store().regret_sum_snapshot()[&target].clone();
-            estimated[0] += regret[0];
-            estimated[1] += regret[1];
+            estimated[0] += regret[0] - baseline[0];
+            estimated[1] += regret[1] - baseline[1];
         }
         estimated[0] /= SAMPLES as f64;
         estimated[1] /= SAMPLES as f64;
