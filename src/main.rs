@@ -18,6 +18,7 @@ mod cfr_solver;
 mod nlhe;
 mod betting_round;
 mod hand_setup;
+mod side_pot;
 
 use card::{Card, Rank, Suit};
 use evaluator::evaluate;
