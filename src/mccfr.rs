@@ -549,6 +549,75 @@ mod tests {
     }
 
     #[test]
+    fn sampled_counterfactual_regrets_match_exact_cfr_in_expectation() {
+        let target = key(0, 130);
+        let opponent = key(1, 131);
+        let p0_node = |first: f64, second: f64| CfrGameNode::Decision {
+            player: 0,
+            information_set: target,
+            actions: vec![
+                CfrGameNode::Terminal { utilities: vec![first, -first] },
+                CfrGameNode::Terminal { utilities: vec![second, -second] },
+            ],
+        };
+        let tree = CfrGameNode::Chance {
+            outcomes: vec![
+                (0.25, Box::new(CfrGameNode::Decision {
+                    player: 1,
+                    information_set: opponent,
+                    actions: vec![
+                        p0_node(4.0, 0.0),
+                        p0_node(0.0, 0.0),
+                    ],
+                })),
+                (0.75, Box::new(CfrGameNode::Decision {
+                    player: 1,
+                    information_set: opponent,
+                    actions: vec![
+                        p0_node(0.0, 4.0),
+                        p0_node(0.0, 0.0),
+                    ],
+                })),
+            ],
+        };
+
+        // Exact full-tree CFR: chance and opponent reach are both included
+        // in counterfactual regret. With uniform opponent play, the result is
+        // [-0.5, +0.5] for player 0's information set.
+        let mut exact_store = InformationSetStore::new();
+        crate::cfr_traversal::traverse_cfr(&tree, 2, 0, &mut exact_store).unwrap();
+        let exact = exact_store.regret_sum_snapshot()[&target].clone();
+        assert!((exact[0] + 0.5).abs() < 1e-12, "exact: {exact:?}");
+        assert!((exact[1] - 0.5).abs() < 1e-12, "exact: {exact:?}");
+
+        // Independent seeds estimate the external-sampling regret increment.
+        // Its sample mean must converge to the exact full-tree increment.
+        const SAMPLES: usize = 20_000;
+        let mut estimated = [0.0_f64; 2];
+        for seed in 1..=SAMPLES as u64 {
+            let mut solver = ExternalSamplingMccfr::new(tree.clone(), 2, seed).unwrap();
+            solver.step().unwrap();
+            let regret = solver.store().regret_sum_snapshot()[&target].clone();
+            estimated[0] += regret[0];
+            estimated[1] += regret[1];
+        }
+        estimated[0] /= SAMPLES as f64;
+        estimated[1] /= SAMPLES as f64;
+        assert!(
+            (estimated[0] - exact[0]).abs() < 0.025,
+            "action 0 estimate {:?}, exact {:?}",
+            estimated,
+            exact
+        );
+        assert!(
+            (estimated[1] - exact[1]).abs() < 0.025,
+            "action 1 estimate {:?}, exact {:?}",
+            estimated,
+            exact
+        );
+    }
+
+    #[test]
     fn seeded_runs_are_reproducible() {
         let tree = build_kuhn_poker_tree();
         let mut first = ExternalSamplingMccfr::new(tree.clone(), 2, 1234).unwrap();
