@@ -366,8 +366,9 @@ mod tests {
         for _ in 0..100_000 {
             solver.step().unwrap();
         }
+        let tree = solver.tree().clone();
         let exploitability = evaluate_kuhn_exploitability(
-            solver.tree(),
+            &tree,
             &mut solver.store,
         ).unwrap();
         assert!(exploitability < 0.08, "exploitability: {exploitability}");
