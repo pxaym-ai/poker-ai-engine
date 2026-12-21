@@ -98,6 +98,18 @@ impl InformationSetStore {
         Ok(())
     }
 
+    pub fn accumulate_strategy_distribution(
+        &mut self,
+        key: InformationSetKey,
+        strategy: &[f64],
+        weight: f64,
+    ) -> Result<(), InformationSetError> {
+        self.ensure_node(key, strategy.len())?;
+        self.nodes.get_mut(&key).expect("node was ensured")
+            .accumulate_strategy_distribution(strategy, weight)?;
+        Ok(())
+    }
+
     pub fn apply_regret_deltas(
         &mut self,
         key: InformationSetKey,
