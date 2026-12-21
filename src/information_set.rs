@@ -98,6 +98,17 @@ impl InformationSetStore {
         Ok(())
     }
 
+    pub fn apply_regret_deltas(
+        &mut self,
+        key: InformationSetKey,
+        deltas: &[f64],
+    ) -> Result<(), InformationSetError> {
+        self.ensure_node(key, deltas.len())?;
+        self.nodes.get_mut(&key).expect("node was ensured")
+            .apply_regret_deltas(deltas)?;
+        Ok(())
+    }
+
     pub fn update_regrets(
         &mut self,
         key: InformationSetKey,
