@@ -215,7 +215,7 @@ mod tests {
                 weight: 2.0,
             },
             WeightedCombo {
-                cards: [c(Rank::King, Suit::Hearts), c(Rank::King, Suit.Diamonds)],
+                cards: [c(Rank::King, Suit::Hearts), c(Rank::King, Suit::Diamonds)],
                 weight: 1.0,
             },
         ];
@@ -236,7 +236,7 @@ mod tests {
                 weight: 1.0,
             },
             WeightedCombo {
-                cards: [c(Rank::Queen, Suit::Hearts), c(Rank::Queen, Suit.Diamonds)],
+                cards: [c(Rank::Queen, Suit::Hearts), c(Rank::Queen, Suit::Diamonds)],
                 weight: 1.0,
             },
         ];
@@ -246,13 +246,13 @@ mod tests {
 
     #[test]
     fn rejects_invalid_weights_and_empty_range() {
-        let hero = [c(Rank::Ace, Suit.Spades), c(Rank::King, Suit.Spades)];
+        let hero = [c(Rank::Ace, Suit::Spades), c(Rank::King, Suit::Spades)];
         assert_eq!(
             calculate_equity_vs_range(hero, &[], &[], 10, 1),
             Err(RangeEquityError::EmptyRange)
         );
         let invalid = [WeightedCombo {
-            cards: [c(Rank::Queen, Suit::Hearts), c(Rank::Queen, Suit.Diamonds)],
+            cards: [c(Rank::Queen, Suit::Hearts), c(Rank::Queen, Suit::Diamonds)],
             weight: -1.0,
         }];
         assert_eq!(
