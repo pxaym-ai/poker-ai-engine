@@ -312,12 +312,11 @@ mod tests {
         let mut store = InformationSetStore::new();
         let result = traverse_cfr(&tree, 2, 0, &mut store).unwrap();
         assert_eq!(result.updated_information_sets, 2);
-        let sums = {
-            // Average strategy is accumulated from the pre-update uniform
-            // policy with weighted mean own reach (0.5 and 1.0 => 0.75).
-            store.average_strategy(shared, 2).unwrap()
-        };
-        assert_eq!(sums, vec![0.5, 0.5]);
+        // Average strategy is accumulated from the pre-update uniform
+        // policy with weighted mean own reach (0.5 and 1.0 => 0.75).
+        let sums = store.strategy_sum(shared, 2).unwrap();
+        assert!((sums[0] - 0.375).abs() < 1e-12);
+        assert!((sums[1] - 0.375).abs() < 1e-12);
     }
 
     #[test]
