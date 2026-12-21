@@ -1,0 +1,362 @@
+use crate::nlhe::PublicPlayerState;
+
+const EPSILON: f64 = 1e-9;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PlayerAction {
+    Fold,
+    Check,
+    Call,
+    /// Commit to this total amount on the current street, in BB.
+    BetTo(f64),
+    /// Commit to this total amount on the current street, in BB.
+    RaiseTo(f64),
+    AllIn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BettingRoundError {
+    InvalidPlayerCount,
+    InvalidPosition,
+    InvalidAmounts,
+    InvalidPlayerState,
+    InvalidCurrentBet,
+    NoActionAvailable,
+    WrongActor,
+    IllegalAction,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BettingRoundState {
+    players: Vec<PublicPlayerState>,
+    button: usize,
+    current_player: Option<usize>,
+    pot_bb: f64,
+    current_bet_bb: f64,
+    min_raise_increment_bb: f64,
+    pending: Vec<bool>,
+    raise_rights: Vec<bool>,
+}
+
+impl BettingRoundState {
+    /// Start a betting round from an already initialized public state.
+    /// The caller supplies the first actor (preflop/postflop position rules
+    /// are handled by the hand initializer, not guessed here).
+    pub fn new(
+        players: Vec<PublicPlayerState>,
+        button: usize,
+        first_actor: usize,
+        pot_bb: f64,
+        current_bet_bb: f64,
+        min_raise_increment_bb: f64,
+    ) -> Result<Self, BettingRoundError> {
+        if !(2..=6).contains(&players.len()) {
+            return Err(BettingRoundError::InvalidPlayerCount);
+        }
+        if button >= players.len() || first_actor >= players.len() {
+            return Err(BettingRoundError::InvalidPosition);
+        }
+        if !pot_bb.is_finite() || pot_bb < 0.0
+            || !current_bet_bb.is_finite() || current_bet_bb < 0.0
+            || !min_raise_increment_bb.is_finite() || min_raise_increment_bb <= 0.0
+        {
+            return Err(BettingRoundError::InvalidAmounts);
+        }
+
+        let mut maximum_commitment = 0.0_f64;
+        for player in &players {
+            if !player.stack_bb.is_finite() || player.stack_bb < 0.0
+                || !player.committed_this_street_bb.is_finite()
+                || player.committed_this_street_bb < 0.0
+                || !player.total_committed_bb.is_finite()
+                || player.total_committed_bb + EPSILON < player.committed_this_street_bb
+                || (player.all_in && player.stack_bb > EPSILON)
+                || (player.folded && player.all_in)
+            {
+                return Err(BettingRoundError::InvalidPlayerState);
+            }
+            if !player.folded {
+                maximum_commitment = maximum_commitment.max(player.committed_this_street_bb);
+            }
+        }
+        if (maximum_commitment - current_bet_bb).abs() > 1e-8 {
+            return Err(BettingRoundError::InvalidCurrentBet);
+        }
+        if players[first_actor].folded || players[first_actor].all_in {
+            return Err(BettingRoundError::NoActionAvailable);
+        }
+
+        let pending: Vec<bool> = players.iter()
+            .map(|player| !player.folded && !player.all_in)
+            .collect();
+        let raise_rights = pending.clone();
+
+        Ok(Self {
+            players,
+            button,
+            current_player: Some(first_actor),
+            pot_bb,
+            current_bet_bb,
+            min_raise_increment_bb,
+            pending,
+            raise_rights,
+        })
+    }
+
+    pub fn players(&self) -> &[PublicPlayerState] { &self.players }
+    pub fn button(&self) -> usize { self.button }
+    pub fn current_player(&self) -> Option<usize> { self.current_player }
+    pub fn pot_bb(&self) -> f64 { self.pot_bb }
+    pub fn current_bet_bb(&self) -> f64 { self.current_bet_bb }
+    pub fn min_raise_increment_bb(&self) -> f64 { self.min_raise_increment_bb }
+    pub fn is_complete(&self) -> bool { self.current_player.is_none() }
+
+    pub fn active_player_count(&self) -> usize {
+        self.players.iter().filter(|player| !player.folded).count()
+    }
+
+    pub fn legal_actions(&self) -> Result<Vec<PlayerAction>, BettingRoundError> {
+        let actor = self.current_player.ok_or(BettingRoundError::NoActionAvailable)?;
+        if !self.pending[actor] {
+            return Err(BettingRoundError::NoActionAvailable);
+        }
+        let player = self.players[actor];
+        let to_call = (self.current_bet_bb - player.committed_this_street_bb).max(0.0);
+        let max_to = player.committed_this_street_bb + player.stack_bb;
+        let mut actions = Vec::new();
+
+        if to_call > EPSILON {
+            actions.push(PlayerAction::Fold);
+            actions.push(PlayerAction::Call);
+            if self.raise_rights[actor] && max_to > self.current_bet_bb + EPSILON {
+                let minimum_raise_to = self.current_bet_bb + self.min_raise_increment_bb;
+                if max_to + EPSILON >= minimum_raise_to {
+                    actions.push(PlayerAction::RaiseTo(minimum_raise_to.min(max_to)));
+                }
+                // A short all-in raise is legal even when it is below the
+                // normal minimum raise; it does not reopen raising for others.
+                if max_to > self.current_bet_bb + EPSILON {
+                    actions.push(PlayerAction::AllIn);
+                }
+            }
+        } else {
+            actions.push(PlayerAction::Check);
+            if max_to > EPSILON {
+                let minimum_bet_to = self.min_raise_increment_bb;
+                if max_to + EPSILON >= minimum_bet_to {
+                    actions.push(PlayerAction::BetTo(minimum_bet_to.min(max_to)));
+                }
+                if max_to > minimum_bet_to + EPSILON {
+                    actions.push(PlayerAction::AllIn);
+                } else if max_to <= minimum_bet_to + EPSILON {
+                    // A stack shorter than the minimum opening bet may still
+                    // be wagered all-in.
+                    actions.push(PlayerAction::AllIn);
+                }
+            }
+        }
+        Ok(actions)
+    }
+
+    pub fn apply_action(
+        &mut self,
+        actor: usize,
+        action: PlayerAction,
+    ) -> Result<(), BettingRoundError> {
+        if self.current_player != Some(actor) {
+            return Err(BettingRoundError::WrongActor);
+        }
+        let legal = self.legal_actions()?;
+        if !legal.iter().any(|candidate| same_action(*candidate, action)) {
+            return Err(BettingRoundError::IllegalAction);
+        }
+
+        let previous_bet = self.current_bet_bb;
+        let player = &mut self.players[actor];
+        self.pending[actor] = false;
+        self.raise_rights[actor] = false;
+
+        match action {
+            PlayerAction::Fold => {
+                player.folded = true;
+            }
+            PlayerAction::Check => {}
+            PlayerAction::Call => {
+                let amount = (self.current_bet_bb - player.committed_this_street_bb)
+                    .max(0.0).min(player.stack_bb);
+                commit(player, amount);
+            }
+            PlayerAction::BetTo(target) | PlayerAction::RaiseTo(target) => {
+                let amount = target - player.committed_this_street_bb;
+                if amount <= EPSILON || amount > player.stack_bb + EPSILON {
+                    return Err(BettingRoundError::IllegalAction);
+                }
+                commit(player, amount);
+                self.current_bet_bb = target;
+            }
+            PlayerAction::AllIn => {
+                let amount = player.stack_bb;
+                let target = player.committed_this_street_bb + amount;
+                commit(player, amount);
+                if target > self.current_bet_bb + EPSILON {
+                    self.current_bet_bb = target;
+                }
+            }
+        }
+
+        let increased_bet = self.current_bet_bb > previous_bet + EPSILON;
+        if increased_bet {
+            let raise_increment = self.current_bet_bb - previous_bet;
+            let is_full_raise = raise_increment + EPSILON >= self.min_raise_increment_bb;
+            if is_full_raise {
+                self.min_raise_increment_bb = raise_increment;
+                for index in 0..self.players.len() {
+                    if index != actor && !self.players[index].folded && !self.players[index].all_in {
+                        self.pending[index] = true;
+                        self.raise_rights[index] = true;
+                    }
+                }
+            } else {
+                // Short all-in raises require unmatched players to respond,
+                // but do not restore raise rights to players who already acted.
+                for index in 0..self.players.len() {
+                    if index != actor && !self.players[index].folded && !self.players[index].all_in
+                        && self.players[index].committed_this_street_bb + EPSILON < self.current_bet_bb
+                    {
+                        self.pending[index] = true;
+                    }
+                }
+            }
+        }
+
+        self.finish_or_advance(actor);
+        Ok(())
+    }
+
+    fn finish_or_advance(&mut self, last_actor: usize) {
+        if self.active_player_count() <= 1 {
+            self.current_player = None;
+            return;
+        }
+        if !(0..self.players.len()).any(|index| self.pending[index]) {
+            self.current_player = None;
+            return;
+        }
+        for offset in 1..=self.players.len() {
+            let index = (last_actor + offset) % self.players.len();
+            if self.pending[index] && !self.players[index].folded && !self.players[index].all_in {
+                self.current_player = Some(index);
+                return;
+            }
+        }
+        self.current_player = None;
+    }
+}
+
+fn commit(player: &mut PublicPlayerState, amount: f64) {
+    let committed = amount.min(player.stack_bb);
+    player.stack_bb = (player.stack_bb - committed).max(0.0);
+    player.committed_this_street_bb += committed;
+    player.total_committed_bb += committed;
+    player.all_in = player.stack_bb <= EPSILON;
+}
+
+fn same_action(left: PlayerAction, right: PlayerAction) -> bool {
+    match (left, right) {
+        (PlayerAction::Fold, PlayerAction::Fold)
+        | (PlayerAction::Check, PlayerAction::Check)
+        | (PlayerAction::Call, PlayerAction::Call)
+        | (PlayerAction::AllIn, PlayerAction::AllIn) => true,
+        (PlayerAction::BetTo(a), PlayerAction::BetTo(b))
+        | (PlayerAction::RaiseTo(a), PlayerAction::RaiseTo(b)) => (a - b).abs() <= EPSILON,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn player(stack: f64, committed: f64, folded: bool, all_in: bool) -> PublicPlayerState {
+        PublicPlayerState {
+            stack_bb: stack,
+            committed_this_street_bb: committed,
+            total_committed_bb: committed,
+            folded,
+            all_in,
+        }
+    }
+
+    #[test]
+    fn check_around_completes_the_round() {
+        let players = vec![player(100.0, 0.0, false, false), player(100.0, 0.0, false, false)];
+        let mut round = BettingRoundState::new(players, 0, 0, 1.5, 0.0, 1.0).unwrap();
+        round.apply_action(0, PlayerAction::Check).unwrap();
+        assert_eq!(round.current_player(), Some(1));
+        round.apply_action(1, PlayerAction::Check).unwrap();
+        assert!(round.is_complete());
+        assert_eq!(round.pot_bb(), 1.5);
+    }
+
+    #[test]
+    fn call_commits_only_the_amount_available() {
+        let players = vec![player(2.0, 0.0, false, false), player(100.0, 5.0, false, false)];
+        let mut round = BettingRoundState::new(players, 0, 0, 5.0, 5.0, 2.0).unwrap();
+        round.apply_action(0, PlayerAction::Call).unwrap();
+        assert_eq!(round.players()[0].stack_bb, 0.0);
+        assert!(round.players()[0].all_in);
+        assert_eq!(round.players()[0].committed_this_street_bb, 2.0);
+        assert_eq!(round.pot_bb(), 7.0);
+        assert_eq!(round.current_player(), Some(1));
+    }
+
+    #[test]
+    fn full_raise_reopens_action_for_prior_actors() {
+        let players = vec![
+            player(100.0, 0.0, false, false),
+            player(100.0, 0.0, false, false),
+            player(100.0, 0.0, false, false),
+        ];
+        let mut round = BettingRoundState::new(players, 0, 0, 0.0, 0.0, 2.0).unwrap();
+        round.apply_action(0, PlayerAction::BetTo(2.0)).unwrap();
+        round.apply_action(1, PlayerAction::Call).unwrap();
+        round.apply_action(2, PlayerAction::RaiseTo(4.0)).unwrap();
+        assert_eq!(round.current_player(), Some(0));
+        assert!(round.legal_actions().unwrap().iter().any(|action| matches!(action, PlayerAction::RaiseTo(_))));
+    }
+
+    #[test]
+    fn short_all_in_raise_does_not_reopen_prior_actor_raise_rights() {
+        let players = vec![
+            player(100.0, 0.0, false, false),
+            player(2.5, 0.0, false, false),
+            player(100.0, 0.0, false, false),
+        ];
+        let mut round = BettingRoundState::new(players, 0, 0, 0.0, 0.0, 2.0).unwrap();
+        round.apply_action(0, PlayerAction::BetTo(2.0)).unwrap();
+        round.apply_action(1, PlayerAction::AllIn).unwrap();
+        assert_eq!(round.current_player(), Some(2));
+        round.apply_action(2, PlayerAction::Call).unwrap();
+        assert_eq!(round.current_player(), Some(0));
+        let actions = round.legal_actions().unwrap();
+        assert!(!actions.iter().any(|action| matches!(action, PlayerAction::RaiseTo(_) | PlayerAction::AllIn)));
+        assert!(actions.contains(&PlayerAction::Call));
+    }
+
+    #[test]
+    fn folding_everyone_else_ends_the_hand_action() {
+        let players = vec![player(100.0, 0.0, false, false), player(100.0, 5.0, false, false)];
+        let mut round = BettingRoundState::new(players, 0, 0, 5.0, 5.0, 2.0).unwrap();
+        round.apply_action(0, PlayerAction::Fold).unwrap();
+        assert!(round.is_complete());
+        assert_eq!(round.active_player_count(), 1);
+    }
+
+    #[test]
+    fn rejects_raise_by_player_whose_action_was_not_reopened() {
+        let players = vec![player(100.0, 0.0, false, false), player(100.0, 0.0, false, false)];
+        let mut round = BettingRoundState::new(players, 0, 0, 0.0, 0.0, 2.0).unwrap();
+        round.apply_action(0, PlayerAction::BetTo(2.0)).unwrap();
+        assert_eq!(round.apply_action(0, PlayerAction::RaiseTo(4.0)), Err(BettingRoundError::WrongActor));
+    }
+}
