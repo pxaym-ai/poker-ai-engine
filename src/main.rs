@@ -13,6 +13,7 @@ mod strategy_bridge;
 mod cfr;
 mod information_set;
 mod cfr_traversal;
+mod kuhn_poker;
 
 use card::{Card, Rank, Suit};
 use evaluator::evaluate;
