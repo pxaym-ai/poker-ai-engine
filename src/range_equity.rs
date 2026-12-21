@@ -13,6 +13,7 @@ pub struct WeightedCombo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RangeEquityError {
     InvalidBoardCount,
+    InvalidOpponentCount,
     ZeroSimulations,
     DuplicateKnownCard,
     InvalidCombo,
@@ -23,8 +24,7 @@ pub enum RangeEquityError {
     Evaluation(EvalError),
 }
 
-/// Estimate heads-up equity against a weighted range of exact two-card holdings.
-/// Combos blocked by Hero's cards or the board are excluded automatically.
+/// Estimate heads-up equity against one opponent's weighted range.
 pub fn calculate_equity_vs_range(
     hole_cards: [Card; 2],
     board: &[Card],
@@ -32,14 +32,30 @@ pub fn calculate_equity_vs_range(
     simulations: usize,
     seed: u64,
 ) -> Result<EquityResult, RangeEquityError> {
+    let ranges = vec![opponent_range.to_vec()];
+    calculate_equity_vs_ranges(hole_cards, board, &ranges, simulations, seed)
+}
+
+/// Estimate equity against multiple opponents, each with an independent weighted range.
+///
+/// Opponent combos are sampled sequentially. Cards already used by Hero, the board,
+/// or previously sampled opponents are blocked from later opponents. Equity is the
+/// expected share of the pot; tie_rate counts runouts where Hero ties for the best hand.
+pub fn calculate_equity_vs_ranges(
+    hole_cards: [Card; 2],
+    board: &[Card],
+    opponent_ranges: &[Vec<WeightedCombo>],
+    simulations: usize,
+    seed: u64,
+) -> Result<EquityResult, RangeEquityError> {
     if board.len() > 5 {
         return Err(RangeEquityError::InvalidBoardCount);
     }
+    if opponent_ranges.is_empty() {
+        return Err(RangeEquityError::InvalidOpponentCount);
+    }
     if simulations == 0 {
         return Err(RangeEquityError::ZeroSimulations);
-    }
-    if opponent_range.is_empty() {
-        return Err(RangeEquityError::EmptyRange);
     }
 
     let mut known = HashSet::with_capacity(2 + board.len());
@@ -49,31 +65,18 @@ pub fn calculate_equity_vs_range(
         }
     }
 
-    for combo in opponent_range {
-        if combo.cards[0].id() == combo.cards[1].id() {
-            return Err(RangeEquityError::InvalidCombo);
+    for range in opponent_ranges {
+        if range.is_empty() {
+            return Err(RangeEquityError::EmptyRange);
         }
-        if !combo.weight.is_finite() || combo.weight < 0.0 {
-            return Err(RangeEquityError::InvalidWeight);
+        for combo in range {
+            if combo.cards[0].id() == combo.cards[1].id() {
+                return Err(RangeEquityError::InvalidCombo);
+            }
+            if !combo.weight.is_finite() || combo.weight < 0.0 {
+                return Err(RangeEquityError::InvalidWeight);
+            }
         }
-    }
-
-    let available: Vec<WeightedCombo> = opponent_range
-        .iter()
-        .copied()
-        .filter(|combo| {
-            combo.weight > 0.0
-                && !known.contains(&combo.cards[0].id())
-                && !known.contains(&combo.cards[1].id())
-        })
-        .collect();
-
-    let total_weight: f64 = available.iter().map(|combo| combo.weight).sum();
-    if !total_weight.is_finite() {
-        return Err(RangeEquityError::InvalidWeight);
-    }
-    if total_weight <= 0.0 {
-        return Err(RangeEquityError::NoAvailableCombo);
     }
 
     let mut rng = RangeRng::new(seed);
@@ -83,20 +86,43 @@ pub fn calculate_equity_vs_range(
     let mut equity_sum = 0.0;
 
     for _ in 0..simulations {
-        let target = rng.unit_f64() * total_weight;
-        let mut cumulative = 0.0;
-        let mut selected = *available.last().unwrap();
-        for combo in &available {
-            cumulative += combo.weight;
-            if target < cumulative {
-                selected = *combo;
-                break;
-            }
-        }
-
         let mut used = known.clone();
-        used.insert(selected.cards[0].id());
-        used.insert(selected.cards[1].id());
+        let mut selected_hands: Vec<[Card; 2]> = Vec::with_capacity(opponent_ranges.len());
+
+        for range in opponent_ranges {
+            let available: Vec<WeightedCombo> = range
+                .iter()
+                .copied()
+                .filter(|combo| {
+                    combo.weight > 0.0
+                        && !used.contains(&combo.cards[0].id())
+                        && !used.contains(&combo.cards[1].id())
+                })
+                .collect();
+
+            let total_weight: f64 = available.iter().map(|combo| combo.weight).sum();
+            if !total_weight.is_finite() {
+                return Err(RangeEquityError::InvalidWeight);
+            }
+            if total_weight <= 0.0 {
+                return Err(RangeEquityError::NoAvailableCombo);
+            }
+
+            let target = rng.unit_f64() * total_weight;
+            let mut cumulative = 0.0;
+            let mut selected = *available.last().unwrap();
+            for combo in &available {
+                cumulative += combo.weight;
+                if target < cumulative {
+                    selected = *combo;
+                    break;
+                }
+            }
+
+            used.insert(selected.cards[0].id());
+            used.insert(selected.cards[1].id());
+            selected_hands.push(selected.cards);
+        }
 
         let mut deck = full_deck();
         deck.retain(|card| !used.contains(&card.id()));
@@ -119,22 +145,41 @@ pub fn calculate_equity_vs_range(
         hero_seven.extend_from_slice(&completed_board);
         let hero_value = evaluate(&hero_seven).map_err(RangeEquityError::Evaluation)?;
 
-        let mut opponent_seven = Vec::with_capacity(7);
-        opponent_seven.extend_from_slice(&selected.cards);
-        opponent_seven.extend_from_slice(&completed_board);
-        let opponent_value =
-            evaluate(&opponent_seven).map_err(RangeEquityError::Evaluation)?;
+        let mut best_value = hero_value;
+        let mut hero_is_best = true;
+        let mut tied_for_best = false;
+        let mut tied_players = 0usize;
 
-        match hero_value.cmp(&opponent_value) {
-            std::cmp::Ordering::Greater => {
-                wins += 1;
-                equity_sum += 1.0;
+        for opponent_cards in &selected_hands {
+            let mut opponent_seven = Vec::with_capacity(7);
+            opponent_seven.extend_from_slice(opponent_cards);
+            opponent_seven.extend_from_slice(&completed_board);
+            let opponent_value =
+                evaluate(&opponent_seven).map_err(RangeEquityError::Evaluation)?;
+
+            match opponent_value.cmp(&best_value) {
+                std::cmp::Ordering::Greater => {
+                    best_value = opponent_value;
+                    hero_is_best = false;
+                    tied_for_best = false;
+                    tied_players = 1;
+                }
+                std::cmp::Ordering::Equal => {
+                    tied_for_best = true;
+                    tied_players += 1;
+                }
+                std::cmp::Ordering::Less => {}
             }
-            std::cmp::Ordering::Equal => {
-                ties += 1;
-                equity_sum += 0.5;
-            }
-            std::cmp::Ordering::Less => losses += 1,
+        }
+
+        if hero_is_best && !tied_for_best {
+            wins += 1;
+            equity_sum += 1.0;
+        } else if hero_is_best {
+            ties += 1;
+            equity_sum += 1.0 / (tied_players + 1) as f64;
+        } else {
+            losses += 1;
         }
     }
 
@@ -209,7 +254,7 @@ mod tests {
             c(Rank::Jack, Suit::Spades),
             c(Rank::Two, Suit::Diamonds),
         ];
-        let range = [
+        let range = vec![
             WeightedCombo {
                 cards: [c(Rank::Ace, Suit::Hearts), c(Rank::Ace, Suit::Diamonds)],
                 weight: 2.0,
@@ -220,17 +265,17 @@ mod tests {
             },
         ];
 
-        let first = calculate_equity_vs_range(hero, &board, &range, 500, 99).unwrap();
-        let second = calculate_equity_vs_range(hero, &board, &range, 500, 99).unwrap();
+        let first = calculate_equity_vs_ranges(hero, &board, &[range.clone()], 500, 99).unwrap();
+        let second = calculate_equity_vs_ranges(hero, &board, &[range], 500, 99).unwrap();
         assert_eq!(first, second);
         assert!((first.win_rate + first.tie_rate + first.loss_rate - 1.0).abs() < 1e-12);
         assert!((0.0..=1.0).contains(&first.equity));
     }
 
     #[test]
-    fn blocked_combos_are_excluded() {
+    fn excludes_blocked_combos() {
         let hero = [c(Rank::Ace, Suit::Spades), c(Rank::King, Suit::Spades)];
-        let range = [
+        let range = vec![
             WeightedCombo {
                 cards: [c(Rank::Ace, Suit::Spades), c(Rank::Ace, Suit::Hearts)],
                 weight: 1.0,
@@ -245,18 +290,55 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_weights_and_empty_range() {
+    fn handles_multiple_opponents_and_shared_card_blocking() {
+        let hero = [c(Rank::Ace, Suit::Spades), c(Rank::King, Suit::Spades)];
+        let first_range = vec![WeightedCombo {
+            cards: [c(Rank::Queen, Suit::Hearts), c(Rank::Queen, Suit::Diamonds)],
+            weight: 1.0,
+        }];
+        let second_range = vec![
+            WeightedCombo {
+                cards: [c(Rank::Queen, Suit::Hearts), c(Rank::Jack, Suit::Hearts)],
+                weight: 1.0,
+            },
+            WeightedCombo {
+                cards: [c(Rank::Ten, Suit::Hearts), c(Rank::Ten, Suit::Diamonds)],
+                weight: 1.0,
+            },
+        ];
+
+        let result = calculate_equity_vs_ranges(
+            hero, &[], &[first_range, second_range], 200, 31,
+        )
+        .unwrap();
+
+        assert_eq!(result.simulations, 200);
+        assert!((result.win_rate + result.tie_rate + result.loss_rate - 1.0).abs() < 1e-12);
+        assert!((0.0..=1.0).contains(&result.equity));
+    }
+
+    #[test]
+    fn rejects_empty_multiway_ranges_and_zero_opponents() {
         let hero = [c(Rank::Ace, Suit::Spades), c(Rank::King, Suit::Spades)];
         assert_eq!(
-            calculate_equity_vs_range(hero, &[], &[], 10, 1),
+            calculate_equity_vs_ranges(hero, &[], &[], 10, 1),
+            Err(RangeEquityError::InvalidOpponentCount)
+        );
+        assert_eq!(
+            calculate_equity_vs_ranges(hero, &[], &[vec![]], 10, 1),
             Err(RangeEquityError::EmptyRange)
         );
-        let invalid = [WeightedCombo {
+    }
+
+    #[test]
+    fn rejects_invalid_weights() {
+        let hero = [c(Rank::Ace, Suit::Spades), c(Rank::King, Suit::Spades)];
+        let invalid = vec![WeightedCombo {
             cards: [c(Rank::Queen, Suit::Hearts), c(Rank::Queen, Suit::Diamonds)],
             weight: -1.0,
         }];
         assert_eq!(
-            calculate_equity_vs_range(hero, &[], &invalid, 10, 1),
+            calculate_equity_vs_ranges(hero, &[], &[invalid], 10, 1),
             Err(RangeEquityError::InvalidWeight)
         );
     }
