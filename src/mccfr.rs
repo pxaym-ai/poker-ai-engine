@@ -801,20 +801,24 @@ mod tests {
             information_set: p0_target,
             actions: vec![terminal(), terminal()],
         };
-        let p2_node = || CfrGameNode::Decision {
+        let p2_node = |include_target: bool| CfrGameNode::Decision {
             player: 2,
             information_set: p2_shared,
-            actions: vec![target_node(), target_node()],
+            actions: if include_target {
+                vec![target_node(), target_node()]
+            } else {
+                vec![terminal(), terminal()]
+            },
         };
-        let p1_node = || CfrGameNode::Decision {
+        let p1_node = |include_target: bool| CfrGameNode::Decision {
             player: 1,
             information_set: p1_shared,
-            actions: vec![p2_node(), p2_node()],
+            actions: vec![p2_node(include_target), p2_node(include_target)],
         };
         let tree = CfrGameNode::Decision {
             player: 0,
             information_set: p0_prefix,
-            actions: vec![p1_node(), p1_node()],
+            actions: vec![p1_node(true), p1_node(false)],
         };
 
         let mut store = InformationSetStore::new();
@@ -825,13 +829,13 @@ mod tests {
         assert_eq!(count, 4);
 
         // P0's target policy is weighted by P0's own reach (0.75), not by
-        // P1/P2 strategy reach and not by the number of sampled histories.
+        // P1/P2 strategy reach and not by the number of repeated histories.
         let p0_sum = store.strategy_sum(p0_target, 2).unwrap();
         assert!((p0_sum[0] - 0.375).abs() < 1e-12, "P0 sum: {p0_sum:?}");
         assert!((p0_sum[1] - 0.375).abs() < 1e-12, "P0 sum: {p0_sum:?}");
 
         // P1 and P2 have not taken any earlier actions of their own, so their
-        // own-reach weights are 1 even though other players branch above them.
+        // own-reach weights are 1 despite branching by other players.
         let p1_sum = store.strategy_sum(p1_shared, 2).unwrap();
         let p2_sum = store.strategy_sum(p2_shared, 2).unwrap();
         assert_eq!(p1_sum, vec![0.5, 0.5]);
