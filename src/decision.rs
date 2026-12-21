@@ -715,12 +715,11 @@ mod tests {
             }
         }
 
+        // Build the complete legal combo universe first. Sampling every Nth
+        // combo from this full list keeps each benchmark range distributed across
+        // the deck instead of concentrating on the first few cards.
         let full_range: Vec<WeightedCombo> = (0..deck.len())
             .flat_map(|i| ((i + 1)..deck.len()).map(move |j| (i, j)))
-            // Spread combos across the deck so multiway blockers do not exhaust
-            // a narrow cluster of highly overlapping starting combinations.
-            .step_by(4)
-            .take(200)
             .map(|(i, j)| WeightedCombo {
                 cards: [deck[i], deck[j]],
                 weight: 1.0,
