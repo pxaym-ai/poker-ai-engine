@@ -138,6 +138,18 @@ impl InformationSetStore {
         Ok(())
     }
 
+    /// Add vanilla (unclamped) counterfactual regret increments.
+    pub fn add_regret_deltas(
+        &mut self,
+        key: InformationSetKey,
+        deltas: &[f64],
+    ) -> Result<(), InformationSetError> {
+        self.ensure_node(key, deltas.len())?;
+        self.nodes.get_mut(&key).expect("node was ensured")
+            .add_regret_deltas_unclamped(deltas)?;
+        Ok(())
+    }
+
     pub fn update_regrets(
         &mut self,
         key: InformationSetKey,
