@@ -1,6 +1,6 @@
 use crate::action_model::{ActionLikelihoodModel, ActionModelError, ObservedAction};
 use crate::card::Card;
-use crate::equity::EquityResult;
+use crate::equity::{calculate_equity, EquityError, EquityResult};
 use crate::pot_odds::{calculate_call_ev, PotOddsError, PotOddsResult};
 use crate::range_equity::{
     calculate_equity_vs_range, calculate_equity_vs_ranges, RangeEquityError, WeightedCombo,
@@ -52,6 +52,7 @@ pub enum RangeCallDecisionError {
     Equity(RangeEquityError),
     RangeUpdate(RangeUpdateError),
     ActionModel(ActionModelError),
+    HandStrength(EquityError),
     PotOdds(PotOddsError),
 }
 
@@ -162,6 +163,81 @@ pub fn evaluate_call_decision_after_actions(
     )
 }
 
+
+
+/// Estimate each combo's showdown equity against one random opponent, then use
+/// those estimates to update ranges from observed actions and calculate call EV.
+///
+/// This is a computationally expensive baseline: work scales with the total number
+/// of combos multiplied by `strength_simulations`. Blocked combos receive a neutral
+/// strength because the range-equity sampler excludes them later.
+pub fn evaluate_call_decision_with_estimated_strengths(
+    hole_cards: [Card; 2],
+    board: &[Card],
+    opponent_ranges: &[Vec<WeightedCombo>],
+    observed_actions: &[ObservedAction],
+    model: &ActionLikelihoodModel,
+    strength_simulations: usize,
+    decision_simulations: usize,
+    seed: u64,
+    pot_before_call: f64,
+    call_amount: f64,
+) -> Result<RangeCallDecision, RangeCallDecisionError> {
+    if opponent_ranges.len() != observed_actions.len() {
+        return Err(RangeCallDecisionError::RangeUpdate(
+            RangeUpdateError::LikelihoodCountMismatch,
+        ));
+    }
+    if strength_simulations == 0 {
+        return Err(RangeCallDecisionError::HandStrength(
+            EquityError::ZeroSimulations,
+        ));
+    }
+
+    let mut known = std::collections::HashSet::new();
+    for card in hole_cards.iter().chain(board.iter()) {
+        known.insert(card.id());
+    }
+
+    let mut all_strengths = Vec::with_capacity(opponent_ranges.len());
+    for (opponent_index, range) in opponent_ranges.iter().enumerate() {
+        let mut strengths = Vec::with_capacity(range.len());
+        for (combo_index, combo) in range.iter().enumerate() {
+            let first = combo.cards[0].id();
+            let second = combo.cards[1].id();
+            if first == second || known.contains(&first) || known.contains(&second) {
+                strengths.push(0.5);
+                continue;
+            }
+
+            let estimate = calculate_equity(
+                combo.cards,
+                board,
+                1,
+                strength_simulations,
+                seed
+                    .wrapping_add((opponent_index as u64).wrapping_mul(0x9E37_79B9))
+                    .wrapping_add(combo_index as u64),
+            )
+            .map_err(RangeCallDecisionError::HandStrength)?;
+            strengths.push(estimate.equity);
+        }
+        all_strengths.push(strengths);
+    }
+
+    evaluate_call_decision_with_action_model(
+        hole_cards,
+        board,
+        opponent_ranges,
+        &all_strengths,
+        observed_actions,
+        model,
+        decision_simulations,
+        seed.wrapping_add(0xA076_1D64_78BD_642F),
+        pot_before_call,
+        call_amount,
+    )
+}
 
 /// Generate action likelihoods from normalized hand-strength estimates, update each
 /// opponent's range, then calculate multiway equity and call EV.
@@ -432,6 +508,66 @@ mod tests {
         );
     }
 
+
+
+    #[test]
+    fn estimated_strengths_feed_action_model_and_decision_pipeline() {
+        let hero = [c(Rank::Two, Suit::Clubs), c(Rank::Three, Suit::Clubs)];
+        let board = [
+            c(Rank::Two, Suit::Diamonds),
+            c(Rank::Three, Suit::Diamonds),
+            c(Rank::Seven, Suit::Spades),
+            c(Rank::Eight, Suit::Clubs),
+            c(Rank::Nine, Suit::Hearts),
+        ];
+        let range = vec![WeightedCombo {
+            cards: [c(Rank::Four, Suit::Clubs), c(Rank::Five, Suit::Clubs)],
+            weight: 1.0,
+        }];
+
+        let result = evaluate_call_decision_with_estimated_strengths(
+            hero,
+            &board,
+            &[range],
+            &[ObservedAction::Raise],
+            &ActionLikelihoodModel::default(),
+            100,
+            100,
+            67,
+            10.0,
+            5.0,
+        )
+        .unwrap();
+
+        assert_eq!(result.equity.equity, 1.0);
+        assert_eq!(result.recommendation, CallRecommendation::Call);
+    }
+
+    #[test]
+    fn estimated_strength_pipeline_rejects_zero_strength_simulations() {
+        let hero = [c(Rank::Ace, Suit::Spades), c(Rank::King, Suit::Spades)];
+        let range = vec![WeightedCombo {
+            cards: [c(Rank::Queen, Suit::Hearts), c(Rank::Queen, Suit::Diamonds)],
+            weight: 1.0,
+        }];
+        let result = evaluate_call_decision_with_estimated_strengths(
+            hero,
+            &[],
+            &[range],
+            &[ObservedAction::Raise],
+            &ActionLikelihoodModel::default(),
+            0,
+            10,
+            71,
+            10.0,
+            5.0,
+        );
+
+        assert_eq!(
+            result,
+            Err(RangeCallDecisionError::HandStrength(EquityError::ZeroSimulations))
+        );
+    }
 
     #[test]
     fn action_model_generates_likelihoods_and_updates_range_before_ev() {
