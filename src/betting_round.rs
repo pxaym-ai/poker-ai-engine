@@ -71,6 +71,7 @@ impl BettingRoundState {
                 || !player.total_committed_bb.is_finite()
                 || player.total_committed_bb + EPSILON < player.committed_this_street_bb
                 || (player.all_in && player.stack_bb > EPSILON)
+                || (player.stack_bb <= EPSILON && !player.all_in && !player.folded)
                 || (player.folded && player.all_in)
             {
                 return Err(BettingRoundError::InvalidPlayerState);
@@ -130,7 +131,7 @@ impl BettingRoundState {
             actions.push(PlayerAction::Call);
             if self.raise_rights[actor] && max_to > self.current_bet_bb + EPSILON {
                 let minimum_raise_to = self.current_bet_bb + self.min_raise_increment_bb;
-                if max_to + EPSILON >= minimum_raise_to {
+                if max_to >= minimum_raise_to {
                     actions.push(PlayerAction::RaiseTo(minimum_raise_to));
                 }
                 // Include an all-in only when it is a distinct size. A short
@@ -146,7 +147,7 @@ impl BettingRoundState {
             actions.push(PlayerAction::Check);
             if max_to > EPSILON {
                 let minimum_bet_to = self.min_raise_increment_bb;
-                if max_to + EPSILON >= minimum_bet_to {
+                if max_to >= minimum_bet_to {
                     actions.push(PlayerAction::BetTo(minimum_bet_to.min(max_to)));
                 }
                 if max_to > minimum_bet_to + EPSILON
@@ -195,13 +196,15 @@ impl BettingRoundState {
                 if amount <= EPSILON || amount > player.stack_bb + EPSILON {
                     return Err(BettingRoundError::IllegalAction);
                 }
-                commit(player, amount);
+                let committed = commit(player, amount);
+                self.pot_bb += committed;
                 self.current_bet_bb = target;
             }
             PlayerAction::AllIn => {
                 let amount = player.stack_bb;
                 let target = player.committed_this_street_bb + amount;
-                commit(player, amount);
+                let committed = commit(player, amount);
+                self.pot_bb += committed;
                 if target > self.current_bet_bb + EPSILON {
                     self.current_bet_bb = target;
                 }
