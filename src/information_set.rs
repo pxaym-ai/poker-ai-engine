@@ -1,0 +1,168 @@
+use std::collections::HashMap;
+
+use crate::cfr::{CfrError, CfrNode};
+use crate::street::Street;
+
+/// Compact abstraction key for a poker information set.
+///
+/// The abstraction identifiers are supplied by the caller. They should encode
+/// only information available to the acting player: private-hand bucket,
+/// public-state bucket, and betting-history bucket. Do not put opponents'
+/// hidden cards into this key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct InformationSetKey {
+    pub player: u8,
+    pub street: Street,
+    pub private_hand_bucket: u32,
+    pub public_state_bucket: u32,
+    pub betting_history_bucket: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InformationSetError {
+    Cfr(CfrError),
+    ActionCountMismatch,
+}
+
+impl From<CfrError> for InformationSetError {
+    fn from(error: CfrError) -> Self {
+        Self::Cfr(error)
+    }
+}
+
+/// Persistent CFR nodes indexed by information-set abstraction keys.
+#[derive(Debug, Clone, Default)]
+pub struct InformationSetStore {
+    nodes: HashMap<InformationSetKey, CfrNode>,
+}
+
+impl InformationSetStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// Create a node on first visit; later visits must preserve action ordering
+    /// and action count for the same information-set key.
+    pub fn ensure_node(
+        &mut self,
+        key: InformationSetKey,
+        action_count: usize,
+    ) -> Result<(), InformationSetError> {
+        if let Some(node) = self.nodes.get(&key) {
+            if node.action_count() != action_count {
+                return Err(InformationSetError::ActionCountMismatch);
+            }
+            return Ok(());
+        }
+        self.nodes.insert(key, CfrNode::new(action_count)?);
+        Ok(())
+    }
+
+    pub fn current_strategy(
+        &mut self,
+        key: InformationSetKey,
+        action_count: usize,
+    ) -> Result<Vec<f64>, InformationSetError> {
+        self.ensure_node(key, action_count)?;
+        Ok(self.nodes.get(&key).expect("node was ensured").current_strategy())
+    }
+
+    pub fn average_strategy(
+        &mut self,
+        key: InformationSetKey,
+        action_count: usize,
+    ) -> Result<Vec<f64>, InformationSetError> {
+        self.ensure_node(key, action_count)?;
+        Ok(self.nodes.get(&key).expect("node was ensured").average_strategy())
+    }
+
+    pub fn accumulate_strategy(
+        &mut self,
+        key: InformationSetKey,
+        action_count: usize,
+        own_reach_probability: f64,
+    ) -> Result<(), InformationSetError> {
+        self.ensure_node(key, action_count)?;
+        self.nodes
+            .get_mut(&key)
+            .expect("node was ensured")
+            .accumulate_strategy(own_reach_probability)?;
+        Ok(())
+    }
+
+    pub fn update_regrets(
+        &mut self,
+        key: InformationSetKey,
+        action_utilities: &[f64],
+        node_utility: f64,
+    ) -> Result<(), InformationSetError> {
+        let action_count = action_utilities.len();
+        self.ensure_node(key, action_count)?;
+        self.nodes
+            .get_mut(&key)
+            .expect("node was ensured")
+            .update_regrets(action_utilities, node_utility)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(private_hand_bucket: u32) -> InformationSetKey {
+        InformationSetKey {
+            player: 2,
+            street: Street::Flop,
+            private_hand_bucket,
+            public_state_bucket: 17,
+            betting_history_bucket: 42,
+        }
+    }
+
+    #[test]
+    fn creates_and_reuses_information_set_nodes() {
+        let mut store = InformationSetStore::new();
+        assert_eq!(store.len(), 0);
+        let first = store.current_strategy(key(5), 2).unwrap();
+        assert_eq!(first, vec![0.5, 0.5]);
+        assert_eq!(store.len(), 1);
+        store.accumulate_strategy(key(5), 2, 1.0).unwrap();
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.average_strategy(key(5), 2).unwrap(), vec![0.5, 0.5]);
+    }
+
+    #[test]
+    fn different_private_hand_buckets_are_separate_nodes() {
+        let mut store = InformationSetStore::new();
+        store.ensure_node(key(5), 2).unwrap();
+        store.ensure_node(key(6), 3).unwrap();
+        assert_eq!(store.len(), 2);
+    }
+
+    #[test]
+    fn rejects_action_count_changes_for_same_key() {
+        let mut store = InformationSetStore::new();
+        store.ensure_node(key(5), 2).unwrap();
+        assert_eq!(
+            store.ensure_node(key(5), 3),
+            Err(InformationSetError::ActionCountMismatch)
+        );
+    }
+
+    #[test]
+    fn regret_updates_are_persisted_in_the_store() {
+        let mut store = InformationSetStore::new();
+        store.update_regrets(key(5), &[3.0, 0.0], 0.0).unwrap();
+        let strategy = store.current_strategy(key(5), 2).unwrap();
+        assert_eq!(strategy, vec![1.0, 0.0]);
+    }
+}
