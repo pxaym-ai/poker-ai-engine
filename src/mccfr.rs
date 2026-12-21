@@ -6,12 +6,11 @@
 //! a lazy state-transition game interface is still required before large NLHE
 //! trees can be generated without materializing the entire tree.
 //!
-//! Average strategy uses the standard "simple" external-sampling update:
-//! during player i's pass, accumulate the policy at player (i + 1) mod N.
-//! This is commonly used in multiplayer poker, but is not the same as the
-//! full, stochastically weighted averaging scheme for N-player games.
+//! Average strategy uses a separate full-tree pass weighted by each acting
+//! player's own realization reach. This avoids the multiplayer limitations of
+//! simple opponent-node averaging, at the cost of an additional tree traversal.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::cfr_traversal::{CfrGameNode, CfrTraversalError};
 use crate::information_set::{InformationSetError, InformationSetKey, InformationSetStore};
@@ -182,7 +181,6 @@ impl ExternalSamplingMccfr {
         // external-sampling averaging.
         let (average_nodes_visited, averaged_information_sets) =
             accumulate_full_average(&self.tree, self.player_count, &mut self.store)?;
-        visited_nodes += 0; // Keep sampled traversal counts distinct in the stats.
         updated_information_sets += averaged_information_sets as u64;
 
         self.iteration += 1;
@@ -530,19 +528,24 @@ mod tests {
                 CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
             ],
         };
-        let root = CfrGameNode::Decision {
-            player: 0,
-            information_set: key(0, 122),
-            actions: vec![
-                shared_node(),
-                CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+        let root = CfrGameNode::Chance {
+            outcomes: vec![
+                (0.5, Box::new(CfrGameNode::Decision {
+                    player: 0,
+                    information_set: key(0, 122),
+                    actions: vec![
+                        shared_node(),
+                        CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+                    ],
+                })),
+                (0.5, Box::new(shared_node())),
             ],
         };
         let mut store = InformationSetStore::new();
-        // The shared information set is reached with own reach 0.5 in one
-        // branch, and is not otherwise visited; its histories remain valid.
-        // This test is intentionally only a smoke test for full averaging.
-        assert!(accumulate_full_average(&root, 2, &mut store).is_ok());
+        assert_eq!(
+            accumulate_full_average(&root, 2, &mut store),
+            Err(CfrTraversalError::InconsistentOwnReachInInformationSet)
+        );
     }
 
     #[test]
