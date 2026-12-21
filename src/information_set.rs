@@ -75,6 +75,15 @@ impl InformationSetStore {
         Ok(self.nodes.get(&key).expect("node was ensured").current_strategy())
     }
 
+    pub fn strategy_sum(
+        &mut self,
+        key: InformationSetKey,
+        action_count: usize,
+    ) -> Result<Vec<f64>, InformationSetError> {
+        self.ensure_node(key, action_count)?;
+        Ok(self.nodes.get(&key).expect("node was ensured").strategy_sum().to_vec())
+    }
+
     pub fn average_strategy(
         &mut self,
         key: InformationSetKey,
