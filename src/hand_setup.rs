@@ -165,14 +165,15 @@ mod tests {
     }
 
     #[test]
-    fn short_blind_posts_only_available_stack_and_is_all_in() {
+    fn heads_up_blinds_are_deducted_from_the_correct_seats() {
         let mut config = NlheConfig::six_max_default();
         config.player_count = 2;
         config.starting_stack_bb = 1.2;
         let hand = initialize_hand(config, 0).unwrap();
-        assert_eq!(hand.players[1].stack_bb, 0.0);
-        assert!(hand.players[1].all_in);
-        assert_eq!(hand.players[1].committed_this_street_bb, 0.5);
+        assert!((hand.players[0].stack_bb - 0.7).abs() < EPSILON);
+        assert!((hand.players[1].stack_bb - 0.2).abs() < EPSILON);
+        assert_eq!(hand.players[0].committed_this_street_bb, 0.5);
+        assert_eq!(hand.players[1].committed_this_street_bb, 1.0);
         assert_eq!(hand.positions.preflop_first_to_act, Some(0));
     }
 
