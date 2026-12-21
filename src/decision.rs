@@ -679,4 +679,76 @@ mod tests {
             ))
         );
     }
+
+
+    /// Manual performance benchmark for the complete 6-max decision pipeline.
+    /// Run with: cargo test benchmark_six_max_decision_pipeline -- --ignored --nocapture
+    /// This is intentionally ignored by normal CI because benchmark duration varies by host.
+    #[test]
+    #[ignore]
+    fn benchmark_six_max_decision_pipeline() {
+        use std::time::Instant;
+
+        let hero = [c(Rank::Ace, Suit::Spades), c(Rank::King, Suit::Spades)];
+        let board = [
+            c(Rank::Two, Suit::Clubs),
+            c(Rank::Seven, Suit::Diamonds),
+            c(Rank::Eight, Suit::Hearts),
+            c(Rank::Nine, Suit::Spades),
+            c(Rank::Jack, Suit::Clubs),
+        ];
+
+        let ranks = [
+            Rank::Two, Rank::Three, Rank::Four, Rank::Five, Rank::Six,
+            Rank::Seven, Rank::Eight, Rank::Nine, Rank::Ten, Rank::Jack,
+            Rank::Queen, Rank::King, Rank::Ace,
+        ];
+        let suits = [Suit::Clubs, Suit::Diamonds, Suit::Hearts, Suit::Spades];
+        let mut deck = Vec::with_capacity(52);
+        for rank in ranks {
+            for suit in suits {
+                let card = c(rank, suit);
+                if !hero.contains(&card) && !board.contains(&card) {
+                    deck.push(card);
+                }
+            }
+        }
+
+        let full_range: Vec<WeightedCombo> = (0..deck.len())
+            .flat_map(|i| ((i + 1)..deck.len()).map(move |j| (i, j)))
+            .take(200)
+            .map(|(i, j)| WeightedCombo {
+                cards: [deck[i], deck[j]],
+                weight: 1.0,
+            })
+            .collect();
+
+        let model = ActionLikelihoodModel::default();
+        let actions = [ObservedAction::Raise; 5];
+
+        for range_size in [50usize, 100, 200] {
+            let range = full_range[..range_size].to_vec();
+            let ranges = vec![range; 5];
+            let started = Instant::now();
+            let result = evaluate_call_decision_with_estimated_strengths(
+                hero,
+                &board,
+                &ranges,
+                &actions,
+                &model,
+                50,
+                200,
+                0xBEEF + range_size as u64,
+                20.0,
+                10.0,
+            );
+            let elapsed = started.elapsed();
+            assert!(result.is_ok(), "benchmark scenario failed: {:?}", result);
+            println!(
+                "6-max benchmark: {} combos/opponent, 5 opponents, 50 strength sims/combo, 200 decision sims: {:.3} ms",
+                range_size,
+                elapsed.as_secs_f64() * 1000.0
+            );
+        }
+    }
 }
