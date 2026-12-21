@@ -49,7 +49,7 @@ pub struct CfrSolver {
 
 impl CfrSolver {
     pub fn new(tree: CfrGameNode, player_count: usize) -> Result<Self, CfrSolverError> {
-        if !(2..=6).contains(&player_count) { return Err(CfrSolverError::InvalidPlayerCount); }
+        if !(2..=9).contains(&player_count) { return Err(CfrSolverError::InvalidPlayerCount); }
         Ok(Self {
             tree, player_count, store: InformationSetStore::new(),
             iteration: 0, last_stats: None,
@@ -197,4 +197,13 @@ mod tests {
         assert!(checkpoints.iter().any(|stats| stats.exploitability.is_some()));
         assert_eq!(checkpoints.last().unwrap().status, SolverStatus::Converged);
     }
+    #[test]
+    fn solver_accepts_nine_player_game_models() {
+        let tree = CfrGameNode::Terminal { utilities: vec![0.0; 9] };
+        let mut solver = CfrSolver::new(tree, 9).unwrap();
+        let stats = solver.step().unwrap();
+        assert_eq!(stats.player_utilities.len(), 9);
+        assert_eq!(stats.status, SolverStatus::Running);
+    }
+
 }
