@@ -682,6 +682,7 @@ mod tests {
 
 
     /// Manual performance benchmark for the complete 6-max decision pipeline.
+    /// CI workflow also runs this ignored test in release mode on pushes to main.
     /// Run with: cargo test benchmark_six_max_decision_pipeline -- --ignored --nocapture
     /// This is intentionally ignored by normal CI because benchmark duration varies by host.
     #[test]
