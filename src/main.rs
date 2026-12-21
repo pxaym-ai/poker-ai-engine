@@ -1,6 +1,7 @@
 
 mod card;
 mod evaluator;
+mod equity;
 
 use card::{Card, Rank, Suit};
 use evaluator::evaluate;
