@@ -270,7 +270,7 @@ mod tests {
     }
 
     #[test]
-    fn restores_reach_exactly_after_zero_probability_action() {
+    fn non_traverser_information_set_is_not_updated_for_traverser_pass() {
         let tree = CfrGameNode::Decision {
             player: 1, information_set: key(1, 9),
             actions: vec![
@@ -280,6 +280,7 @@ mod tests {
         };
         let mut store = InformationSetStore::new();
         traverse_cfr(&tree, 2, 0, &mut store).unwrap();
-        assert_eq!(store.len(), 0);
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.average_strategy(key(1, 9), 2).unwrap(), vec![0.5, 0.5]);
     }
 }
