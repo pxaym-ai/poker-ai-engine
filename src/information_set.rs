@@ -49,6 +49,14 @@ impl InformationSetStore {
             .collect()
     }
 
+    /// Snapshot cumulative counterfactual regret values for diagnostics and
+    /// estimator validation.
+    pub fn regret_sum_snapshot(&self) -> HashMap<InformationSetKey, Vec<f64>> {
+        self.nodes.iter()
+            .map(|(key, node)| (*key, node.regret_sum().to_vec()))
+            .collect()
+    }
+
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
