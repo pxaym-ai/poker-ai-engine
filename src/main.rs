@@ -4,11 +4,13 @@ mod equity;
 mod pot_odds;
 mod decision;
 mod range_equity;
+mod street;
 
 use card::{Card, Rank, Suit};
 use evaluator::evaluate;
 use equity::calculate_equity;
 use decision::{evaluate_call_decision, CallRecommendation};
+use street::Street;
 
 fn main() {
     println!("================================");
@@ -39,9 +41,18 @@ fn main() {
         Err(error) => println!("Evaluation Error: {:?}", error),
     }
 
-    println!("\nEquity + Decision Test:");
+    println!("\nStreet Detection Test:");
+    let street_board = [
+        Card::new(Rank::Queen, Suit::Spades),
+        Card::new(Rank::Jack, Suit::Spades),
+        Card::new(Rank::Two, Suit::Diamonds),
+    ];
+    match Street::from_board(&street_board) {
+        Ok(street) => println!("Current Street: {:?} ({} board cards)", street, street.board_card_count()),
+        Err(error) => println!("Street Error: {:?}", error),
+    }
 
-    // Example scenario: Hero holds A♠ K♠ on a Q♠ J♠ 2♦ flop.
+    println!("\nEquity + Decision Test:");
     let hole_cards = [
         Card::new(Rank::Ace, Suit::Spades),
         Card::new(Rank::King, Suit::Spades),
