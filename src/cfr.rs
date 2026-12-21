@@ -63,8 +63,30 @@ impl CfrNode {
             return Err(CfrError::InvalidReachProbability);
         }
         let strategy = self.current_strategy();
+        self.accumulate_strategy_distribution(&strategy, own_reach_probability)
+    }
+
+    /// Accumulate a supplied strategy distribution with an explicit realization
+    /// weight. The distribution is validated and normalized only within a small
+    /// floating-point tolerance; malformed strategies are rejected.
+    pub fn accumulate_strategy_distribution(
+        &mut self,
+        strategy: &[f64],
+        weight: f64,
+    ) -> Result<(), CfrError> {
+        if strategy.len() != self.action_count() {
+            return Err(CfrError::ActionCountMismatch);
+        }
+        if !weight.is_finite() || !(0.0..=1.0).contains(&weight) {
+            return Err(CfrError::InvalidReachProbability);
+        }
+        if strategy.iter().any(|value| !value.is_finite() || *value < 0.0)
+            || (strategy.iter().sum::<f64>() - 1.0).abs() > 1e-9
+        {
+            return Err(CfrError::InvalidUtility);
+        }
         for (sum, probability) in self.strategy_sum.iter_mut().zip(strategy) {
-            *sum += own_reach_probability * probability;
+            *sum += weight * probability;
         }
         Ok(())
     }
