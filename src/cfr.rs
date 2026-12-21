@@ -114,6 +114,25 @@ impl CfrNode {
         Ok(())
     }
 
+    /// Add counterfactual regret increments without CFR+ clamping.
+    /// External-sampling MCCFR uses vanilla regret matching by default.
+    pub fn add_regret_deltas_unclamped(&mut self, deltas: &[f64]) -> Result<(), CfrError> {
+        if deltas.len() != self.action_count() {
+            return Err(CfrError::ActionCountMismatch);
+        }
+        if deltas.iter().any(|value| !value.is_finite()) {
+            return Err(CfrError::InvalidUtility);
+        }
+        for (regret, delta) in self.regret_sum.iter_mut().zip(deltas) {
+            let updated = *regret + delta;
+            if !updated.is_finite() {
+                return Err(CfrError::InvalidUtility);
+            }
+            *regret = updated;
+        }
+        Ok(())
+    }
+
     /// Apply already-computed counterfactual regret increments.
     /// This is used by batched tree traversal so all histories in an
     /// information set are aggregated before regret matching changes.
