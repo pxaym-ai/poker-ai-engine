@@ -152,12 +152,17 @@ impl ExternalSamplingMccfr {
 
         for traverser in 0..self.player_count {
             let mut pending = PendingUpdates::default();
+            // External sampling draws one action per information set, not per
+            // history. Reuse the draw if the same information set is reached
+            // through multiple traverser branches.
+            let mut sampled_actions = HashMap::new();
             let utility = walk_external_sampled(
                 &self.tree,
                 self.player_count,
                 traverser,
                 &mut self.store,
                 &mut self.rng,
+                &mut sampled_actions,
                 &mut pending,
                 &mut visited_nodes,
             )?;
@@ -192,6 +197,7 @@ fn walk_external_sampled(
     traverser: usize,
     store: &mut InformationSetStore,
     rng: &mut XorShift64,
+    sampled_actions: &mut HashMap<InformationSetKey, usize>,
     pending: &mut PendingUpdates,
     visited_nodes: &mut u64,
 ) -> Result<Vec<f64>, CfrTraversalError> {
@@ -212,6 +218,7 @@ fn walk_external_sampled(
                 traverser,
                 store,
                 rng,
+                sampled_actions,
                 pending,
                 visited_nodes,
             )
@@ -237,6 +244,7 @@ fn walk_external_sampled(
                         traverser,
                         store,
                         rng,
+                        sampled_actions,
                         pending,
                         visited_nodes,
                     )?);
@@ -273,13 +281,20 @@ fn walk_external_sampled(
                         .push(strategy.clone());
                 }
 
-                let selected = rng.sample_index(&strategy)?;
+                let selected = if let Some(selected) = sampled_actions.get(information_set) {
+                    *selected
+                } else {
+                    let selected = rng.sample_index(&strategy)?;
+                    sampled_actions.insert(*information_set, selected);
+                    selected
+                };
                 walk_external_sampled(
                     &actions[selected],
                     player_count,
                     traverser,
                     store,
                     rng,
+                    sampled_actions,
                     pending,
                     visited_nodes,
                 )
@@ -343,6 +358,38 @@ mod tests {
         };
         let mut opponent_solver = ExternalSamplingMccfr::new(opponent_tree, 2, 1).unwrap();
         assert_eq!(opponent_solver.step().unwrap().visited_nodes, 5);
+    }
+
+    #[test]
+    fn opponent_action_is_sampled_once_per_information_set_per_pass() {
+        let shared_opponent_info = key(1, 99);
+        let opponent_node = |low: f64, high: f64| CfrGameNode::Decision {
+            player: 1,
+            information_set: shared_opponent_info,
+            actions: vec![
+                CfrGameNode::Terminal { utilities: vec![low, -low] },
+                CfrGameNode::Terminal { utilities: vec![high, -high] },
+            ],
+        };
+        let tree = CfrGameNode::Decision {
+            player: 0,
+            information_set: key(0, 98),
+            actions: vec![
+                opponent_node(10.0, 20.0),
+                opponent_node(100.0, 200.0),
+            ],
+        };
+        let mut solver = ExternalSamplingMccfr::new(tree, 2, 20261222).unwrap();
+        let stats = solver.step().unwrap();
+
+        // Player 0's pass samples player 1's shared information set once.
+        // Both branches must therefore use either action 0 (mean 55) or
+        // action 1 (mean 110), never a mixture (60 or 105).
+        let value = stats.sampled_utilities[0][0];
+        assert!(
+            (value - 55.0).abs() < 1e-12 || (value - 110.0).abs() < 1e-12,
+            "inconsistent sampled action across one information set: {value}"
+        );
     }
 
     #[test]
