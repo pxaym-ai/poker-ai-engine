@@ -3,6 +3,7 @@ mod evaluator;
 mod equity;
 mod pot_odds;
 mod decision;
+mod range_equity;
 
 use card::{Card, Rank, Suit};
 use evaluator::evaluate;
