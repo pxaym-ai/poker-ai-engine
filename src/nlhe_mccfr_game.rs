@@ -1455,7 +1455,8 @@ mod tests {
         root_key: crate::information_set::InformationSetKey,
         shared_opponent_key: crate::information_set::InformationSetKey,
         target_key: crate::information_set::InformationSetKey,
-        bet_actions: [usize; 2],
+        root_actions: [usize; 2],
+        response_action_maps: [[usize; 3]; 2],
         target_actions: [usize; 2],
     }
 
@@ -1472,13 +1473,13 @@ mod tests {
                         action_count: 2,
                     })
                 }
-                (Some(_), None, LazyMccfrNode::Decision {
-                    player: 0, action_count, ..
-                }) => Ok(LazyMccfrNode::Decision {
-                    player: 0,
-                    information_set: self.shared_opponent_key,
-                    action_count,
-                }),
+                (Some(_), None, LazyMccfrNode::Decision { player: 0, .. }) => {
+                    Ok(LazyMccfrNode::Decision {
+                        player: 0,
+                        information_set: self.shared_opponent_key,
+                        action_count: 3,
+                    })
+                }
                 (Some(branch), Some(action), LazyMccfrNode::Decision {
                     player: 1, action_count, ..
                 }) if action == self.target_actions[branch] => {
@@ -1512,7 +1513,10 @@ mod tests {
         ) -> Result<Self::State, CfrTraversalError> {
             let before = self.game.node(&state.inner)?;
             let actual_action = if state.branch.is_none() {
-                *self.bet_actions.get(action)
+                *self.root_actions.get(action)
+                    .ok_or(CfrTraversalError::InvalidGameTransition)?
+            } else if matches!(before, LazyMccfrNode::Decision { player: 0, .. }) {
+                *self.response_action_maps[state.branch.unwrap()].get(action)
                     .ok_or(CfrTraversalError::InvalidGameTransition)?
             } else {
                 action
@@ -1556,25 +1560,30 @@ mod tests {
         assert_eq!(root.betting.current_player(), Some(1));
 
         let root_view = game.decision_view(&root).unwrap();
-        let bet_indices: Vec<usize> = root_view.actions().iter().enumerate()
-            .filter_map(|(i, action)| matches!(action, PlayerAction::BetTo(_)).then_some(i))
-            .take(2).collect();
-        assert_eq!(bet_indices.len(), 2, "flop must expose two real bet sizes");
+        let check_index = root_view.actions().iter()
+            .position(|action| *action == PlayerAction::Check).unwrap();
+        let bet_index = root_view.actions().iter()
+            .position(|action| matches!(action, PlayerAction::BetTo(_))).unwrap();
 
-        let response_views: Vec<_> = bet_indices.iter().map(|index| {
-            let after_bet = game.apply_action(&root, *index).unwrap();
-            assert_eq!(after_bet.betting.current_player(), Some(0));
-            game.decision_view(&after_bet).unwrap()
-        }).collect();
-        assert_eq!(response_views[0].action_count(), response_views[1].action_count(),
-            "sibling bet sizes must expose stable opponent action dimensions");
+        let after_check = game.apply_action(&root, check_index).unwrap();
+        let after_bet = game.apply_action(&root, bet_index).unwrap();
+        assert_eq!(after_check.betting.current_player(), Some(0));
+        assert_eq!(after_bet.betting.current_player(), Some(0));
+        let check_response = game.decision_view(&after_check).unwrap();
+        let bet_response = game.decision_view(&after_bet).unwrap();
 
-        let raise_index = response_views[0].actions().iter()
-            .position(|action| matches!(action, PlayerAction::RaiseTo(_))).unwrap();
-        let all_in_index = response_views[0].actions().iter()
-            .position(|action| matches!(action, PlayerAction::AllIn)).unwrap();
-        assert!(matches!(response_views[1].actions()[raise_index], PlayerAction::RaiseTo(_)));
-        assert_eq!(response_views[1].actions()[all_in_index], PlayerAction::AllIn);
+        // On check: [check, bet, all-in]. Facing a bet: [fold, call,
+        // raise, all-in]. The test abstraction uses three stable categories:
+        // passive, aggressive, all-in. Call is intentionally omitted so
+        // every retained response remains a real next decision for player 1.
+        assert_eq!(check_response.action_count(), 3);
+        assert_eq!(bet_response.action_count(), 4);
+        assert_eq!(check_response.actions()[0], PlayerAction::Check);
+        assert!(matches!(check_response.actions()[1], PlayerAction::BetTo(_)));
+        assert_eq!(check_response.actions()[2], PlayerAction::AllIn);
+        assert_eq!(bet_response.actions()[0], PlayerAction::Fold);
+        assert!(matches!(bet_response.actions()[2], PlayerAction::RaiseTo(_)));
+        assert_eq!(bet_response.actions()[3], PlayerAction::AllIn);
 
         let shared_opponent_key = crate::information_set::InformationSetKey {
             player: 0,
@@ -1595,27 +1604,19 @@ mod tests {
             root_key: root_view.information_set,
             shared_opponent_key,
             target_key,
-            bet_actions: [bet_indices[0], bet_indices[1]],
-            target_actions: [raise_index, all_in_index],
+            root_actions: [check_index, bet_index],
+            response_action_maps: [[0, 1, 2], [0, 2, 3]],
+            target_actions: [1, 2],
         };
 
-        // Assign P(raise)=0.2 and P(all-in)=0.3. The other two
-        // responses carry the remaining 0.5 probability.
-        let mut regrets = vec![0.0; response_views[0].action_count()];
-        let fold_index = response_views[0].actions().iter()
-            .position(|action| matches!(action, PlayerAction::Fold)).unwrap();
-        let call_index = response_views[0].actions().iter()
-            .position(|action| matches!(action, PlayerAction::Call)).unwrap();
-        regrets[fold_index] = 2.0;
-        regrets[call_index] = 3.0;
-        regrets[raise_index] = 2.0;
-        regrets[all_in_index] = 3.0;
+        // Shared opponent policy: P(passive)=0.5, P(aggressive)=0.2,
+        // P(all-in)=0.3. Target is reached on aggressive in branch 0 OR
+        // all-in in branch 1.
         let mut store = InformationSetStore::new();
-        store.add_regret_deltas(shared_opponent_key, &regrets).unwrap();
-
+        store.add_regret_deltas(shared_opponent_key, &[5.0, 2.0, 3.0]).unwrap();
         let strategy = store.current_strategy_if_present(shared_opponent_key).unwrap();
-        assert!((strategy[raise_index] - 0.2).abs() < 1e-12);
-        assert!((strategy[all_in_index] - 0.3).abs() < 1e-12);
+        assert!((strategy[1] - 0.2).abs() < 1e-12);
+        assert!((strategy[2] - 0.3).abs() < 1e-12);
 
         let wrapped_root = SiblingTraversalState {
             inner: root,
