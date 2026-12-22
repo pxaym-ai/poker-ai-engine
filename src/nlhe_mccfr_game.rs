@@ -1,8 +1,7 @@
 //! NLHE adapter for the lazy external-sampling MCCFR engine.
 //!
-//! The adapter supports lazy dealing and betting across preflop, flop, turn,
-//! and river, plus fold-to-one terminal states. Showdown settlement remains
-//! intentionally unavailable until a proper hand evaluator is integrated.
+//! The adapter supports lazy dealing and betting across all streets, with
+//! fold-to-one and evaluated showdown terminal utilities.
 
 use crate::betting_round::{
     BettingRoundError, BettingRoundState, PlayerAction,
@@ -18,6 +17,7 @@ use crate::nlhe_mccfr::{
     NlheInformationSetAbstraction, NlhePlayerObservation,
 };
 use crate::card::Card;
+use crate::showdown::settle_showdown;
 use crate::street::Street;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +58,8 @@ impl NlheMccfrState {
 pub struct NlheMccfrGame<A: NlheInformationSetAbstraction> {
     abstraction: A,
     big_blind_bb: f64,
+    rake_fraction: f64,
+    rake_cap_bb: Option<f64>,
 }
 
 impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
@@ -84,7 +86,12 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
             betting,
             betting_history: Vec::new(),
         };
-        Ok((Self { abstraction, big_blind_bb: config.big_blind_bb }, state))
+        Ok((Self {
+            abstraction,
+            big_blind_bb: config.big_blind_bb,
+            rake_fraction: config.rake_fraction,
+            rake_cap_bb: config.rake_cap_bb,
+        }, state))
     }
 
     fn observation(
@@ -118,6 +125,35 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
         let observation = self.observation(state)?;
         observation.abstracted_decision_view(&state.betting, &self.abstraction)
             .map_err(|_| CfrTraversalError::InvalidGameState)
+    }
+
+    fn showdown_terminal_utility(&self, state: &NlheMccfrState) -> Result<Vec<f64>, CfrTraversalError> {
+        if !state.deal.is_complete() || state.deal.board().len() != 5
+            || !state.betting.is_complete()
+        {
+            return Err(CfrTraversalError::InvalidGameState);
+        }
+
+        let hole_cards = (0..state.betting.players().len())
+            .map(|player| state.deal.hole_cards_for(player)
+                .ok_or(CfrTraversalError::InvalidGameState))
+            .collect::<Result<Vec<_>, _>>()?;
+        // NLHE rake is collected only after a flop has been dealt. Fold-to-one
+        // terminals use fold_terminal_utility and never reach this method.
+        let rake_fraction = if state.deal.board().len() >= 3 {
+            self.rake_fraction
+        } else {
+            0.0
+        };
+        settle_showdown(
+            state.betting.players(),
+            &hole_cards,
+            state.deal.board(),
+            rake_fraction,
+            self.rake_cap_bb,
+        )
+        .map(|result| result.utilities)
+        .map_err(|_| CfrTraversalError::InvalidTerminalUtilities)
     }
 
     fn fold_terminal_utility(&self, state: &NlheMccfrState) -> Result<Vec<f64>, CfrTraversalError> {
@@ -157,6 +193,12 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             return Ok(LazyMccfrNode::Chance);
         }
 
+        if state.deal.is_complete() && state.betting.is_complete() {
+            return Ok(LazyMccfrNode::Terminal {
+                utilities: self.showdown_terminal_utility(state)?,
+            });
+        }
+
         if state.betting.current_player().is_some() {
             let view = self.decision_view(state)?;
             return Ok(LazyMccfrNode::Decision {
@@ -167,8 +209,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
         }
 
         // A completed betting round is a chance node until the next street
-        // begins. A completed river still requires a real showdown evaluator;
-        // never fabricate a terminal payoff here.
+        // begins or the completed river reaches the showdown terminal above.
         if state.betting.is_complete() && !state.deal.is_complete() {
             return Ok(LazyMccfrNode::Chance);
         }
@@ -437,14 +478,20 @@ mod tests {
         assert_eq!(game.observation(&state).unwrap().street(), Street::River);
         assert_eq!(state.deal.phase(), NlheDealPhase::Complete);
 
-        // River decisions are exposed, but showdown utility is intentionally
-        // not fabricated until a proper evaluator/settlement is implemented.
+        // Completing river action resolves the hand using the real evaluator
+        // and returns one net utility for every seated player.
         for _ in 0..2 {
             let view = game.decision_view(&state).unwrap();
             let check = view.actions().iter().position(|action| *action == PlayerAction::Check).unwrap();
             state = game.apply_action(&state, check).unwrap();
         }
-        assert_eq!(game.node(&state), Err(CfrTraversalError::InvalidGameState));
+        match game.node(&state).unwrap() {
+            LazyMccfrNode::Terminal { utilities } => {
+                assert_eq!(utilities.len(), 2);
+                assert!((utilities.iter().sum::<f64>()).abs() < 1e-9);
+            }
+            other => panic!("expected showdown terminal, got {:?}", other),
+        }
     }
 
     #[test]
@@ -485,9 +532,15 @@ mod tests {
         assert_eq!(state.deal.burn_cards().len(), 3);
         assert!(state.betting.is_complete());
         assert_eq!(state.betting.current_player(), None);
-        // The next required milestone is a real showdown evaluator, not a
-        // fabricated terminal utility.
-        assert_eq!(game.node(&state), Err(CfrTraversalError::InvalidGameState));
+        // An all-in runout must also resolve through the same real showdown
+        // settlement path once the five-card board is complete.
+        match game.node(&state).unwrap() {
+            LazyMccfrNode::Terminal { utilities } => {
+                assert_eq!(utilities.len(), 2);
+                assert!((utilities.iter().sum::<f64>()).abs() < 1e-9);
+            }
+            other => panic!("expected all-in showdown terminal, got {:?}", other),
+        }
     }
 
 }
