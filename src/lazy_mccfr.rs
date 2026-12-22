@@ -503,9 +503,15 @@ mod tests {
     #[test]
     fn lazy_average_strategy_skips_when_inclusion_probability_is_unknown() {
         let mut store = InformationSetStore::new();
+        let mut skipped = 0;
         for seed in 1..=100 {
-            sample_lazy_traversal(&TinyLazyGame { transitions: Cell::new(0) }, &0, 2, 0, &mut store, seed).unwrap();
+            let stats = sample_lazy_traversal(
+                &TinyLazyGame { transitions: Cell::new(0) }, &0, 2, 0, &mut store, seed
+            ).unwrap();
+            skipped += stats.average_strategy_skipped_information_sets;
+            assert_eq!(stats.average_strategy_accumulated_information_sets, 0);
         }
+        assert_eq!(skipped, 100);
         assert!(store.strategy_sum_snapshot().values()
             .all(|sums| sums.iter().all(|value| *value == 0.0)));
     }
