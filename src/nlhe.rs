@@ -140,6 +140,7 @@ pub fn deal_holdem(player_count: usize, seed: u64) -> Result<HoldemDeal, DealErr
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BetSizingAbstraction {
     /// Pot fractions used to create representative bet/raise sizes.
     pub pot_fractions: &'static [f64],
