@@ -49,6 +49,22 @@ impl InformationSetStore {
             .collect()
     }
 
+    /// Return an average strategy only when this information set has actually
+    /// received average-strategy weight. Unlike `average_strategy`, this does
+    /// not silently substitute the current regret-matched strategy.
+    pub fn average_strategy_if_accumulated(
+        &self,
+        key: InformationSetKey,
+    ) -> Option<Vec<f64>> {
+        let node = self.nodes.get(&key)?;
+        let total_weight: f64 = node.strategy_sum().iter().sum();
+        if total_weight > 0.0 && total_weight.is_finite() {
+            Some(node.average_strategy())
+        } else {
+            None
+        }
+    }
+
     /// Snapshot cumulative counterfactual regret values for diagnostics and
     /// estimator validation.
     /// Snapshot cumulative average-strategy realization weights.
@@ -193,6 +209,23 @@ mod tests {
             public_state_bucket: 17,
             betting_history_bucket: 42,
         }
+    }
+
+    #[test]
+    fn accumulated_average_strategy_is_distinguished_from_fallback_strategy() {
+        let mut store = InformationSetStore::new();
+        let info = key(5);
+        store.ensure_node(info, 2).unwrap();
+
+        // No average-policy samples have been recorded. Do not report the
+        // current regret-matched fallback as an accumulated average strategy.
+        assert_eq!(store.average_strategy_if_accumulated(info), None);
+
+        store.accumulate_strategy_distribution(info, &[0.75, 0.25], 2.0).unwrap();
+        assert_eq!(
+            store.average_strategy_if_accumulated(info),
+            Some(vec![0.75, 0.25])
+        );
     }
 
     #[test]
