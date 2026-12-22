@@ -2174,4 +2174,174 @@ mod tests {
             "joint inclusion probability {actual}, expected 0.25");
     }
 
+    /// Real three-player NLHE traversal used to validate the multiway
+    /// Horvitz-Thompson average-strategy estimator. It stops after the
+    /// all-in response on the non-target branch, and after the target
+    /// traverser's action on the target branch.
+    struct ThreePlayerMultiwayAverageTraversal<'a> {
+        game: &'a NlheMccfrGame<MultiwayExactBuckets>,
+        all_in_response: crate::information_set::InformationSetKey,
+        all_in_action: usize,
+        target: crate::information_set::InformationSetKey,
+    }
+
+    impl LazyMccfrGame for ThreePlayerMultiwayAverageTraversal<'_> {
+        type State = (NlheMccfrState, bool);
+
+        fn node(&self, state: &Self::State) -> Result<LazyMccfrNode, CfrTraversalError> {
+            if state.1 {
+                return Ok(LazyMccfrNode::Terminal { utilities: vec![0.0; 3] });
+            }
+            self.game.node(&state.0)
+        }
+
+        fn sample_chance(
+            &self,
+            state: &Self::State,
+            draw: f64,
+        ) -> Result<(Self::State, f64), CfrTraversalError> {
+            let (next, probability) = self.game.sample_chance(&state.0, draw)?;
+            Ok(((next, false), probability))
+        }
+
+        fn apply_action(
+            &self,
+            state: &Self::State,
+            action: usize,
+        ) -> Result<Self::State, CfrTraversalError> {
+            let before = self.game.node(&state.0)?;
+            let next = self.game.apply_action(&state.0, action)?;
+            let stop = match before {
+                LazyMccfrNode::Decision { information_set, .. }
+                    if information_set == self.target => true,
+                LazyMccfrNode::Decision { information_set, .. }
+                    if information_set == self.all_in_response && action == self.all_in_action => true,
+                _ => false,
+            };
+            Ok((next, stop))
+        }
+
+        fn average_strategy_inclusion_probability_with_store(
+            &self,
+            root: &Self::State,
+            information_set: crate::information_set::InformationSetKey,
+            traverser: usize,
+            store: &InformationSetStore,
+        ) -> Result<Option<f64>, CfrTraversalError> {
+            self.game.average_strategy_inclusion_probability_with_store(
+                &root.0, information_set, traverser, store,
+            )
+        }
+    }
+
+    #[test]
+    fn three_player_multiway_lazy_average_matches_exact_ht_oracle() {
+        const ITERATIONS: u64 = 30_000;
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 3;
+        let (game, mut state) =
+            NlheMccfrGame::new(config, 1, &[], MultiwayExactBuckets).unwrap();
+
+        // Build a genuine three-way flop with postflop order 2 -> 0 -> 1.
+        for draw in [0.0, 0.0, 0.0, 0.0, 0.0, 0.0] {
+            state = game.sample_chance(&state, draw).unwrap().0;
+        }
+        for _ in 0..6 {
+            if state.betting.is_complete() { break; }
+            let view = game.decision_view(&state).unwrap();
+            let action = view.actions().iter()
+                .position(|action| *action == PlayerAction::Call)
+                .or_else(|| view.actions().iter()
+                    .position(|action| *action == PlayerAction::Check))
+                .expect("three-way preflop call/check action");
+            state = game.apply_action(&state, action).unwrap();
+        }
+        assert!(state.betting.is_complete());
+        while state.deal.board().len() < 3 {
+            state = game.sample_chance(&state, 0.0).unwrap().0;
+        }
+        let traversal_root = state.clone();
+
+        let first_opponent = game.decision_view(&state).unwrap();
+        assert_eq!(first_opponent.player, 2);
+        let first_check = first_opponent.actions().iter()
+            .position(|action| *action == PlayerAction::Check)
+            .expect("first opponent check");
+        let first_bet = first_opponent.actions().iter()
+            .position(|action| matches!(action, PlayerAction::BetTo(_)))
+            .expect("first opponent bet");
+        let after_check = game.apply_action(&state, first_check).unwrap();
+        let second_opponent = game.decision_view(&after_check).unwrap();
+        assert_eq!(second_opponent.player, 0);
+        let second_check = second_opponent.actions().iter()
+            .position(|action| *action == PlayerAction::Check)
+            .expect("second opponent check");
+        let after_bet = game.apply_action(&state, first_bet).unwrap();
+        let second_after_bet = game.decision_view(&after_bet).unwrap();
+        let second_all_in = second_after_bet.actions().iter()
+            .position(|action| *action == PlayerAction::AllIn)
+            .expect("second opponent all-in response");
+        let after_two_checks = game.apply_action(&after_check, second_check).unwrap();
+        let target_view = game.decision_view(&after_two_checks).unwrap();
+        assert_eq!(target_view.player, 1);
+        let target = target_view.information_set;
+
+        let mut store = InformationSetStore::new();
+        let mut first_policy = vec![0.0; first_opponent.action_count()];
+        first_policy[first_check] = 1.0;
+        first_policy[first_bet] = 3.0;
+        store.add_regret_deltas(first_opponent.information_set, &first_policy).unwrap();
+
+        let mut second_check_policy = vec![0.0; second_opponent.action_count()];
+        second_check_policy[second_check] = 1.0;
+        store.add_regret_deltas(second_opponent.information_set, &second_check_policy).unwrap();
+
+        let mut second_all_in_policy = vec![0.0; second_after_bet.action_count()];
+        second_all_in_policy[second_all_in] = 1.0;
+        store.add_regret_deltas(second_after_bet.information_set, &second_all_in_policy).unwrap();
+
+        let target_first_action = 0;
+        let target_second_action = 1;
+        let mut target_regrets = vec![0.0; target_view.action_count()];
+        target_regrets[target_first_action] = 1.0;
+        target_regrets[target_second_action] = 3.0;
+        store.add_regret_deltas(target, &target_regrets).unwrap();
+        let exact_target_strategy = store.current_strategy_if_present(target)
+            .expect("seeded target strategy");
+
+        let exact_inclusion = game.average_strategy_inclusion_probability_with_store(
+            &traversal_root, target, 1, &store,
+        ).unwrap().expect("exact multiway target inclusion");
+        assert!((exact_inclusion - 0.25).abs() < 1e-12);
+
+        let traversal = ThreePlayerMultiwayAverageTraversal {
+            game: &game,
+            all_in_response: second_after_bet.information_set,
+            all_in_action: second_all_in,
+            target,
+        };
+        let mut accumulated = 0_u64;
+        for seed in 1..=ITERATIONS {
+            let stats = sample_lazy_traversal(
+                &traversal, &(traversal_root.clone(), false), 3, 1, &mut store, seed,
+            ).unwrap();
+            assert_eq!(stats.average_strategy_skipped_information_sets, 0);
+            accumulated += stats.average_strategy_accumulated_information_sets;
+        }
+        assert_eq!(accumulated, ITERATIONS,
+            "the target information set should be accumulated once on every hit");
+
+        let observed = store.strategy_sum_snapshot();
+        let target_sum = observed.get(&target).expect("multiway target average sum");
+        for action in 0..target_view.action_count() {
+            let expected = exact_target_strategy[action] * ITERATIONS as f64;
+            let tolerance = expected.abs().max(1.0) * 0.03;
+            assert!(
+                (target_sum[action] - expected).abs() < tolerance,
+                "action {action}: observed HT sum {}, exact full-information expectation {}, tolerance {}",
+                target_sum[action], expected, tolerance,
+            );
+        }
+    }
+
 }
