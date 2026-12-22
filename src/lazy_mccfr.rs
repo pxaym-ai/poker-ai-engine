@@ -643,4 +643,82 @@ mod tests {
 
 
 
+
+    struct ChanceThenOpponentAverageGame;
+
+    impl LazyMccfrGame for ChanceThenOpponentAverageGame {
+        type State = u8;
+
+        fn node(&self, state: &u8) -> Result<LazyMccfrNode, CfrTraversalError> {
+            Ok(match state {
+                0 => LazyMccfrNode::Chance,
+                1 => LazyMccfrNode::Decision {
+                    player: 1,
+                    information_set: key(1, 202),
+                    action_count: 2,
+                },
+                2 | 3 => LazyMccfrNode::Decision {
+                    player: 0,
+                    information_set: key(0, 203),
+                    action_count: 2,
+                },
+                4 | 5 => LazyMccfrNode::Terminal { utilities: vec![0.0, 0.0] },
+                _ => return Err(CfrTraversalError::InvalidDecisionPlayer),
+            })
+        }
+
+        fn sample_chance(&self, _: &u8, draw: f64) -> Result<(u8, f64), CfrTraversalError> {
+            if draw < 0.4 { Ok((1, 0.4)) } else { Ok((2, 0.6)) }
+        }
+
+        fn apply_action(&self, state: &u8, action: usize) -> Result<u8, CfrTraversalError> {
+            match (*state, action) {
+                (1, 0) => Ok(3),
+                (1, 1) => Ok(4),
+                (2, 0 | 1) | (3, 0 | 1) => Ok(5),
+                _ => Err(CfrTraversalError::EmptyDecisionActions),
+            }
+        }
+
+        fn average_strategy_inclusion_probability(
+            &self,
+            _: &u8,
+            information_set: InformationSetKey,
+            traverser: usize,
+        ) -> Result<Option<f64>, CfrTraversalError> {
+            if traverser == 0 && information_set == key(0, 203) {
+                // P(reach target) = 0.4 * 0.5 + 0.6 = 0.8.
+                Ok(Some(0.8))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    #[test]
+    fn lazy_average_strategy_ht_is_unbiased_across_chance_and_opponent_sampling() {
+        let info = key(0, 203);
+        let iterations = 20_000_u64;
+        let mut sampled = InformationSetStore::new();
+        for seed in 1..=iterations {
+            sample_lazy_traversal(
+                &ChanceThenOpponentAverageGame,
+                &0,
+                2,
+                0,
+                &mut sampled,
+                seed,
+            ).unwrap();
+        }
+
+        let observed = sampled.strategy_sum_snapshot()[&info].clone();
+        let expected = iterations as f64 * 0.5;
+        for value in observed {
+            assert!(
+                (value - expected).abs() / expected < 0.04,
+                "observed {value}, expected {expected}"
+            );
+        }
+    }
+
 }
