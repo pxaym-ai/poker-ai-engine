@@ -114,6 +114,23 @@ impl InformationSetStore {
         self.nodes.get(&key).map(|node| node.current_strategy())
     }
 
+    /// Read the current policy without mutating the store. An unseen
+    /// information set has the same uniform policy it would receive on its
+    /// first traversal visit.
+    pub fn current_strategy_or_uniform(
+        &self,
+        key: InformationSetKey,
+        action_count: usize,
+    ) -> Result<Vec<f64>, InformationSetError> {
+        if let Some(node) = self.nodes.get(&key) {
+            if node.action_count() != action_count {
+                return Err(InformationSetError::ActionCountMismatch);
+            }
+            return Ok(node.current_strategy());
+        }
+        Ok(CfrNode::new(action_count)?.current_strategy())
+    }
+
     pub fn current_strategy(
         &mut self,
         key: InformationSetKey,
