@@ -625,6 +625,135 @@ mod tests {
         let _ = selected;
     }
 
+    struct TraversalMergedBuckets;
+
+    impl NlheInformationSetAbstraction for TraversalMergedBuckets {
+        fn private_hand_bucket(&self, _observation: &NlhePlayerObservation) -> u32 { 0 }
+        fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+            (observation.public_state().pot_bb * 100.0).round() as u32
+        }
+        fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64 {
+            observation.public_state().betting_history.len() as u64
+        }
+        fn preflop_first_actor_information_set_is_root_only(&self) -> bool { true }
+        fn preflop_private_hand_bucket_is_order_invariant(&self) -> bool { true }
+        fn preflop_heads_up_second_actor_information_set_is_unique(&self) -> bool { true }
+    }
+
+    /// Keep this test focused on the preflop estimator: after the traverser's
+    /// target decision, replace descendants with zero-utility terminals.
+    struct TruncatedHeadsUpTraversal<'a> {
+        game: &'a NlheMccfrGame<TraversalMergedBuckets>,
+        traverser: usize,
+    }
+
+    impl LazyMccfrGame for TruncatedHeadsUpTraversal<'_> {
+        type State = (NlheMccfrState, bool);
+
+        fn node(&self, state: &Self::State) -> Result<LazyMccfrNode, CfrTraversalError> {
+            if state.1 {
+                return Ok(LazyMccfrNode::Terminal { utilities: vec![0.0, 0.0] });
+            }
+            self.game.node(&state.0)
+        }
+
+        fn sample_chance(
+            &self,
+            state: &Self::State,
+            draw: f64,
+        ) -> Result<(Self::State, f64), CfrTraversalError> {
+            let (next, probability) = self.game.sample_chance(&state.0, draw)?;
+            Ok(((next, false), probability))
+        }
+
+        fn apply_action(
+            &self,
+            state: &Self::State,
+            action: usize,
+        ) -> Result<Self::State, CfrTraversalError> {
+            let actor = self.game.node(&state.0)?;
+            let next = self.game.apply_action(&state.0, action)?;
+            let stop = matches!(actor, LazyMccfrNode::Decision { player, .. }
+                if player == self.traverser);
+            Ok((next, stop))
+        }
+
+        fn average_strategy_inclusion_probability_with_store(
+            &self,
+            root: &Self::State,
+            information_set: InformationSetKey,
+            traverser: usize,
+            store: &InformationSetStore,
+        ) -> Result<Option<f64>, CfrTraversalError> {
+            self.game.average_strategy_inclusion_probability_with_store(
+                &root.0, information_set, traverser, store,
+            )
+        }
+    }
+
+    #[test]
+    fn heads_up_second_actor_ht_average_is_unbiased_through_lazy_traversal() {
+        const SAMPLES: u64 = 12_000;
+        let all_cards = crate::nlhe::NlheDeck::new(&[]).unwrap().available_cards();
+        let known_cards = all_cards[4..].to_vec();
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        let (game, root) = NlheMccfrGame::new(
+            config, 0, &known_cards, TraversalMergedBuckets,
+        ).unwrap();
+
+        // Discover the opponent and target keys from a valid call branch.
+        let mut dealt = root.clone();
+        for draw in [0.0, 0.0, 0.0, 0.0] {
+            dealt = game.sample_chance(&dealt, draw).unwrap().0;
+        }
+        let opponent_view = game.decision_view(&dealt).unwrap();
+        let call_index = opponent_view.actions().iter()
+            .position(|action| *action == PlayerAction::Call)
+            .unwrap();
+        let after_call = game.apply_action(&dealt, call_index).unwrap();
+        let target = game.decision_view(&after_call).unwrap().information_set;
+
+        let traversal = TruncatedHeadsUpTraversal { game: &game, traverser: 1 };
+        let mut store = InformationSetStore::new();
+        // The opponent uses P(fold)=1/4 and P(call)=3/4 for every possible
+        // opponent hand because this test abstraction merges those hands.
+        store.add_regret_deltas(
+            opponent_view.information_set,
+            &[1.0, 3.0, 0.0, 0.0],
+        ).unwrap();
+        let exact_inclusion = game.average_strategy_inclusion_probability_with_store(
+            &root, target, 1, &store,
+        ).unwrap().unwrap();
+        assert!((exact_inclusion - 0.75).abs() < 1e-12);
+
+        for seed in 1..=SAMPLES {
+            let stats = sample_lazy_traversal(
+                &traversal,
+                &(root.clone(), false),
+                2,
+                1,
+                &mut store,
+                seed,
+            ).unwrap();
+            assert_eq!(stats.average_strategy_skipped_information_sets, 0);
+        }
+
+        let sums = store.strategy_sum_snapshot();
+        let target_sum = sums.get(&target).expect("the target must be sampled");
+        let total: f64 = target_sum.iter().sum();
+        // The exact full-tree average contribution per iteration is one unit:
+        // P(hit)=0.75, HT weight=1/0.75, and the target policy sums to one.
+        assert!((total / SAMPLES as f64 - 1.0).abs() < 0.035,
+            "mean total strategy weight {}, expected 1.0", total / SAMPLES as f64);
+        let expected_action = total / target_sum.len() as f64;
+        for (index, value) in target_sum.iter().enumerate() {
+            assert!((*value - expected_action).abs() / SAMPLES as f64 < 0.025,
+                "action {index}: observed mean {}, expected {}",
+                *value / SAMPLES as f64, expected_action / SAMPLES as f64);
+        }
+    }
+
     struct AllHandsSameBucket;
 
     impl NlheInformationSetAbstraction for AllHandsSameBucket {
