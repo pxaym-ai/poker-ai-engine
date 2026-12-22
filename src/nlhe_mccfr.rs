@@ -140,8 +140,8 @@ mod tests {
             street: Street::Preflop,
             board: vec![],
             players: vec![
+                PublicPlayerState { stack_bb: 100.0, committed_this_street_bb: 0.0, total_committed_bb: 0.0, folded: false, all_in: false },
                 PublicPlayerState { stack_bb: 99.0, committed_this_street_bb: 1.0, total_committed_bb: 1.0, folded: false, all_in: false },
-                PublicPlayerState { stack_bb: 99.5, committed_this_street_bb: 0.5, total_committed_bb: 0.5, folded: false, all_in: false },
             ],
             button: 0,
             current_player: 0,
@@ -160,8 +160,8 @@ mod tests {
             public_state(),
         ).unwrap();
         let players = vec![
+            PublicPlayerState { stack_bb: 100.0, committed_this_street_bb: 0.0, total_committed_bb: 0.0, folded: false, all_in: false },
             PublicPlayerState { stack_bb: 99.0, committed_this_street_bb: 1.0, total_committed_bb: 1.0, folded: false, all_in: false },
-            PublicPlayerState { stack_bb: 99.5, committed_this_street_bb: 0.5, total_committed_bb: 0.5, folded: false, all_in: false },
         ];
         let betting = BettingRoundState::new(players, 0, 0, 1.5, 1.0, 1.0).unwrap();
         let view = observation.decision_view(&betting, 123, 456, 789).unwrap();
