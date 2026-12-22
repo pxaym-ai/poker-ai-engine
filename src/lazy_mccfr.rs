@@ -5,7 +5,7 @@
 //! visits them. Traverser actions are all expanded; chance and opponent actions
 //! are sampled.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::cfr_traversal::CfrTraversalError;
 use crate::information_set::{InformationSetKey, InformationSetStore};
@@ -57,8 +57,8 @@ pub struct LazyTraversalStats {
 }
 
 /// Run one external-sampling traversal for a single traverser. This is the
-/// first lazy traversal primitive; average-strategy accumulation and a full
-/// multi-player lazy solver are intentionally separate follow-up work.
+/// traverser pass. Average strategy is accumulated at visited traverser
+/// information sets using the traverser's own realization reach.
 pub fn sample_lazy_traversal<G: LazyMccfrGame>(
     game: &G,
     root: &G::State,
@@ -76,6 +76,7 @@ pub fn sample_lazy_traversal<G: LazyMccfrGame>(
 
     let mut rng = XorShift64::new(seed);
     let mut sampled_actions = HashMap::new();
+    let mut averaged_information_sets = HashSet::new();
     let mut regret_deltas: HashMap<InformationSetKey, Vec<f64>> = HashMap::new();
     let mut visited_states = 0;
     let utility = walk(
@@ -86,6 +87,8 @@ pub fn sample_lazy_traversal<G: LazyMccfrGame>(
         store,
         &mut rng,
         &mut sampled_actions,
+        &mut averaged_information_sets,
+        1.0,
         &mut regret_deltas,
         &mut visited_states,
     )?;
@@ -112,6 +115,8 @@ fn walk<G: LazyMccfrGame>(
     store: &mut InformationSetStore,
     rng: &mut XorShift64,
     sampled_actions: &mut HashMap<InformationSetKey, usize>,
+    averaged_information_sets: &mut HashSet<InformationSetKey>,
+    own_reach: f64,
     regret_deltas: &mut HashMap<InformationSetKey, Vec<f64>>,
     visited_states: &mut u64,
 ) -> Result<Vec<f64>, CfrTraversalError> {
@@ -130,7 +135,7 @@ fn walk<G: LazyMccfrGame>(
             }
             walk(
                 game, &child, player_count, traverser, store, rng,
-                sampled_actions, regret_deltas, visited_states,
+                sampled_actions, averaged_information_sets, own_reach, regret_deltas, visited_states,
             )
         }
         LazyMccfrNode::Decision { player, information_set, action_count } => {
@@ -147,12 +152,20 @@ fn walk<G: LazyMccfrGame>(
             let strategy = store.current_strategy(information_set, action_count)
                 .map_err(CfrTraversalError::InformationSet)?;
             if player == traverser {
+                // Record each traverser information set once per sampled pass.
+                // The sampled chance/opponent path chooses one history; the
+                // own-reach weight follows only this player's prior actions.
+                if averaged_information_sets.insert(information_set) {
+                    store.accumulate_strategy_distribution(information_set, &strategy, own_reach)
+                        .map_err(CfrTraversalError::InformationSet)?;
+                }
                 let mut action_values = Vec::with_capacity(action_count);
                 for action in 0..action_count {
                     let child = game.apply_action(state, action)?;
                     action_values.push(walk(
                         game, &child, player_count, traverser, store, rng,
-                        sampled_actions, regret_deltas, visited_states,
+                        sampled_actions, averaged_information_sets,
+                        own_reach * strategy[action], regret_deltas, visited_states,
                     )?);
                 }
 
@@ -184,7 +197,7 @@ fn walk<G: LazyMccfrGame>(
                 let child = game.apply_action(state, selected)?;
                 walk(
                     game, &child, player_count, traverser, store, rng,
-                    sampled_actions, regret_deltas, visited_states,
+                    sampled_actions, averaged_information_sets, own_reach, regret_deltas, visited_states,
                 )
             }
         }
