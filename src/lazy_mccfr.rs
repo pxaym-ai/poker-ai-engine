@@ -317,6 +317,10 @@ mod tests {
         assert_eq!(stats.updated_information_sets, 1);
         assert_eq!(stats.utility.len(), 2);
         assert!(store.regret_sum_snapshot().contains_key(&key(0, 1)));
+        // External-path sampling does not provide an unbiased average-policy
+        // weight for information sets that may be missed on other traversals.
+        // Until a proper estimator is implemented, keep strategy sums untouched.
+        assert!(store.strategy_sum_snapshot().is_empty());
     }
 
     #[test]
