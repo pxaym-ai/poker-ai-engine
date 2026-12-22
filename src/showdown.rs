@@ -203,13 +203,13 @@ mod tests {
     fn splits_tied_pot_and_deducts_capped_rake() {
         let players = [player(10.0, false), player(10.0, false)];
         let hands = [
-            [c(Rank::Two, Suit.Clubs), c(Rank::Three, Suit.Clubs)],
-            [c(Rank::Four, Suit.Diamonds), c(Rank::Five, Suit.Diamonds)],
+            [c(Rank::Two, Suit::Clubs), c(Rank::Three, Suit::Clubs)],
+            [c(Rank::Four, Suit::Diamonds), c(Rank::Five, Suit::Diamonds)],
         ];
         let royal_board = [
-            c(Rank::Ten, Suit.Spades), c(Rank::Jack, Suit.Spades),
-            c(Rank::Queen, Suit.Spades), c(Rank::King, Suit.Spades),
-            c(Rank::Ace, Suit.Spades),
+            c(Rank::Ten, Suit::Spades), c(Rank::Jack, Suit::Spades),
+            c(Rank::Queen, Suit::Spades), c(Rank::King, Suit::Spades),
+            c(Rank::Ace, Suit::Spades),
         ];
         let result = settle_showdown(&players, &hands, &royal_board, 0.1, Some(1.0)).unwrap();
         assert!((result.rake_bb - 1.0).abs() < EPSILON);
