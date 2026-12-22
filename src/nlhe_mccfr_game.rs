@@ -2045,4 +2045,55 @@ mod tests {
             "mean HT weight {mean_weight}, expected 1.0");
     }
 
+    #[test]
+    fn three_player_postflop_target_after_two_distinct_opponent_samples_stays_unknown() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 3;
+        let (game, mut state) =
+            NlheMccfrGame::new(config, 1, &[], AllHandsSameBucket).unwrap();
+
+        // Reach a genuine three-way flop. With button 1, postflop action
+        // proceeds player 2 -> player 0 -> player 1.
+        for draw in [0.0, 0.0, 0.0, 0.0, 0.0, 0.0] {
+            state = game.sample_chance(&state, draw).unwrap().0;
+        }
+        for _ in 0..6 {
+            if state.betting.is_complete() { break; }
+            let view = game.decision_view(&state).unwrap();
+            let action = view.actions().iter()
+                .position(|action| *action == PlayerAction::Call)
+                .or_else(|| view.actions().iter()
+                    .position(|action| *action == PlayerAction::Check))
+                .expect("three-way preflop call/check action");
+            state = game.apply_action(&state, action).unwrap();
+        }
+        assert!(state.betting.is_complete());
+        while state.deal.board().len() < 3 {
+            state = game.sample_chance(&state, 0.0).unwrap().0;
+        }
+
+        // Pass through two distinct sampled opponent decisions before the
+        // target. This is precisely where multiplying path probabilities
+        // would be unsafe without proving the joint sample-assignment event.
+        for expected_player in [2_usize, 0_usize] {
+            let view = game.decision_view(&state).unwrap();
+            assert_eq!(view.player, expected_player);
+            let check = view.actions().iter()
+                .position(|action| *action == PlayerAction::Check)
+                .expect("postflop player can check");
+            state = game.apply_action(&state, check).unwrap();
+        }
+
+        let target = game.decision_view(&state).unwrap();
+        assert_eq!(target.player, 1);
+        let store = InformationSetStore::new();
+        assert_eq!(
+            game.average_strategy_inclusion_probability_with_store(
+                &state, target.information_set, 1, &store,
+            ).unwrap(),
+            None,
+            "multiway target after two distinct opponent samples must stay unsupported until joint inclusion is enumerated exactly",
+        );
+    }
+
 }
