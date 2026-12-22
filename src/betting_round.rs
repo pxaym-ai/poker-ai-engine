@@ -170,17 +170,33 @@ impl BettingRoundState {
             }
         } else {
             actions.push(PlayerAction::Check);
-            if max_to > EPSILON {
-                let minimum_bet_to = self.min_raise_increment_bb;
-                if max_to >= minimum_bet_to {
-                    actions.push(PlayerAction::BetTo(minimum_bet_to.min(max_to)));
-                }
-                if max_to > minimum_bet_to + EPSILON
-                    || max_to + EPSILON < minimum_bet_to
-                {
-                    // A stack shorter than the minimum opening bet may still
-                    // be wagered all-in; avoid duplicating an exact min bet.
-                    actions.push(PlayerAction::AllIn);
+            if self.raise_rights[actor] && max_to > self.current_bet_bb + EPSILON {
+                if self.current_bet_bb > EPSILON {
+                    // A player who has matched a live bet (notably the big
+                    // blind preflop) may check or raise; this is not a new bet.
+                    let minimum_raise_to =
+                        self.current_bet_bb + self.min_raise_increment_bb;
+                    if max_to >= minimum_raise_to {
+                        actions.push(PlayerAction::RaiseTo(minimum_raise_to));
+                    }
+                    if max_to > self.current_bet_bb + EPSILON
+                        && ((max_to + EPSILON < minimum_raise_to)
+                            || (max_to > minimum_raise_to + EPSILON))
+                    {
+                        actions.push(PlayerAction::AllIn);
+                    }
+                } else {
+                    let minimum_bet_to = self.min_raise_increment_bb;
+                    if max_to >= minimum_bet_to {
+                        actions.push(PlayerAction::BetTo(minimum_bet_to.min(max_to)));
+                    }
+                    if max_to > minimum_bet_to + EPSILON
+                        || max_to + EPSILON < minimum_bet_to
+                    {
+                        // A stack shorter than the minimum opening bet may
+                        // still wager all-in; avoid duplicating an exact min bet.
+                        actions.push(PlayerAction::AllIn);
+                    }
                 }
             }
         }
@@ -329,6 +345,22 @@ mod tests {
         round.apply_action(1, PlayerAction::Check).unwrap();
         assert!(round.is_complete());
         assert_eq!(round.pot_bb(), 1.5);
+    }
+
+    #[test]
+    fn big_blind_option_offers_a_valid_raise_not_an_invalid_bet() {
+        let players = vec![
+            player(99.0, 1.0, false, false),
+            player(99.0, 1.0, false, false),
+        ];
+        let mut round = BettingRoundState::new(players, 0, 1, 2.0, 1.0, 1.0).unwrap();
+        let actions = round.legal_actions().unwrap();
+        assert!(actions.contains(&PlayerAction::Check));
+        assert!(actions.contains(&PlayerAction::RaiseTo(2.0)));
+        assert!(!actions.iter().any(|action| matches!(action, PlayerAction::BetTo(_))));
+        round.apply_action(1, PlayerAction::RaiseTo(2.0)).unwrap();
+        assert_eq!(round.current_player(), Some(0));
+        assert_eq!(round.current_bet_bb(), 2.0);
     }
 
     #[test]
