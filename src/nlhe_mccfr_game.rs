@@ -775,36 +775,15 @@ mod tests {
         fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
             (observation.public_state().pot_bb * 100.0).round() as u32
         }
-        fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64 {
-            // Test-only fingerprint of the public action sequence. A history
-            // length alone can merge distinct perfect-recall nodes with equal
-            // pot sizes. This 64-bit hash can theoretically collide, so this
-            // fixture is not a production proof of exact key identity.
-            let mut hash = 1_469_598_103_934_665_603_u64;
-            for event in &observation.public_state().betting_history {
-                let action = match event.action {
-                    BettingActionKind::Fold => 1_u64,
-                    BettingActionKind::Check => 2,
-                    BettingActionKind::Call => 3,
-                    BettingActionKind::Bet => 4,
-                    BettingActionKind::Raise => 5,
-                    BettingActionKind::AllIn => 6,
-                };
-                for value in [
-                    event.player as u64,
-                    action,
-                    (event.amount_to_bb * 1_000.0).round() as i64 as u64,
-                ] {
-                    hash ^= value;
-                    hash = hash.wrapping_mul(1_099_511_628_211);
-                }
-            }
-            hash
+        fn betting_history_bucket(&self, _observation: &NlhePlayerObservation) -> u64 {
+            // The adapter also places the complete ordered betting history in
+            // InformationSetKey::betting_history_id using its collision-free
+            // equality-checked interner. This coarse bucket is not used as
+            // the identity proof for this exact-inclusion fixture.
+            0
         }
-        // A 64-bit history fingerprint can collide. Keep this test fixture
-        // out of the exact-inclusion path until it uses a collision-free key.
         fn postflop_heads_up_multi_action_information_set_union_is_exact(&self) -> bool {
-            false
+            true
         }
     }
 
@@ -1740,13 +1719,11 @@ mod tests {
         second_policy[second_raise] = 0.4;
         store.add_regret_deltas(second_opponent.information_set, &second_policy).unwrap();
 
-        assert_eq!(
-            game.average_strategy_inclusion_probability_with_store(
-                &root, target, 0, &store,
-            ).unwrap(),
-            None,
-            "lossy betting-history fingerprints must not claim an exact multi-raise inclusion probability",
-        );
+        let exact_probability = game.average_strategy_inclusion_probability_with_store(
+            &root, target, 0, &store,
+        ).unwrap().unwrap();
+        assert!((exact_probability - 0.4).abs() < 1e-12,
+            "the target is reached only when the second opponent re-raises: {exact_probability}");
     }
 
 
