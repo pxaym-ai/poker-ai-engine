@@ -300,4 +300,103 @@ mod tests {
             Err(CfrTraversalError::InvalidChanceOutcomes)
         );
     }
+
+    struct ChanceDecisionGame;
+
+    impl LazyMccfrGame for ChanceDecisionGame {
+        type State = u8;
+
+        fn node(&self, state: &u8) -> Result<LazyMccfrNode, CfrTraversalError> {
+            Ok(match state {
+                0 => LazyMccfrNode::Chance { outcome_count: 2 },
+                1 | 2 => LazyMccfrNode::Decision {
+                    player: 0,
+                    information_set: key(0, 90),
+                    action_count: 2,
+                },
+                3 => LazyMccfrNode::Terminal { utilities: vec![2.0, -2.0] },
+                4 => LazyMccfrNode::Terminal { utilities: vec![-1.0, 1.0] },
+                5 => LazyMccfrNode::Terminal { utilities: vec![-2.0, 2.0] },
+                6 => LazyMccfrNode::Terminal { utilities: vec![1.0, -1.0] },
+                _ => return Err(CfrTraversalError::InvalidDecisionPlayer),
+            })
+        }
+
+        fn chance_probability(&self, _: &u8, outcome: usize) -> Result<f64, CfrTraversalError> {
+            match outcome {
+                0 => Ok(0.25),
+                1 => Ok(0.75),
+                _ => Err(CfrTraversalError::InvalidChanceOutcomes),
+            }
+        }
+
+        fn apply_chance(&self, _: &u8, outcome: usize) -> Result<u8, CfrTraversalError> {
+            match outcome {
+                0 => Ok(1),
+                1 => Ok(2),
+                _ => Err(CfrTraversalError::InvalidChanceOutcomes),
+            }
+        }
+
+        fn apply_action(&self, state: &u8, action: usize) -> Result<u8, CfrTraversalError> {
+            match (*state, action) {
+                (1, 0) => Ok(3),
+                (1, 1) => Ok(4),
+                (2, 0) => Ok(5),
+                (2, 1) => Ok(6),
+                _ => Err(CfrTraversalError::EmptyDecisionActions),
+            }
+        }
+    }
+
+    #[test]
+    fn lazy_sampled_regrets_match_exact_cfr_in_expectation() {
+        use crate::cfr_traversal::{traverse_cfr, CfrGameNode};
+
+        let info = key(0, 90);
+        let exact_tree = CfrGameNode::Chance {
+            outcomes: vec![
+                (0.25, Box::new(CfrGameNode::Decision {
+                    player: 0,
+                    information_set: info,
+                    actions: vec![
+                        CfrGameNode::Terminal { utilities: vec![2.0, -2.0] },
+                        CfrGameNode::Terminal { utilities: vec![-1.0, 1.0] },
+                    ],
+                })),
+                (0.75, Box::new(CfrGameNode::Decision {
+                    player: 0,
+                    information_set: info,
+                    actions: vec![
+                        CfrGameNode::Terminal { utilities: vec![-2.0, 2.0] },
+                        CfrGameNode::Terminal { utilities: vec![1.0, -1.0] },
+                    ],
+                })),
+            ],
+        };
+        let mut exact_store = InformationSetStore::new();
+        traverse_cfr(&exact_tree, 2, 0, &mut exact_store).unwrap();
+        let exact = exact_store.regret_sum_snapshot().get(&info).unwrap().clone();
+
+        let samples = 20_000usize;
+        let mut sampled_sum = vec![0.0; 2];
+        for seed in 1..=samples as u64 {
+            let mut store = InformationSetStore::new();
+            sample_lazy_traversal(&ChanceDecisionGame, &0, 2, 0, &mut store, seed).unwrap();
+            let deltas = store.regret_sum_snapshot().get(&info).unwrap();
+            for action in 0..2 {
+                sampled_sum[action] += deltas[action];
+            }
+        }
+
+        for action in 0..2 {
+            let sampled_mean = sampled_sum[action] / samples as f64;
+            assert!(
+                (sampled_mean - exact[action]).abs() < 0.025,
+                "action {action}: sampled mean {sampled_mean}, exact {}",
+                exact[action]
+            );
+        }
+    }
+
 }
