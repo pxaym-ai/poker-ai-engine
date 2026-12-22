@@ -2180,8 +2180,6 @@ mod tests {
     /// traverser's action when executing a sampled traversal.
     struct ThreePlayerMultiTargetAverageTraversal<'a> {
         game: &'a NlheMccfrGame<MultiwayExactBuckets>,
-        second_response: crate::information_set::InformationSetKey,
-        second_action: usize,
         targets: [crate::information_set::InformationSetKey; 2],
     }
 
@@ -2211,13 +2209,14 @@ mod tests {
         ) -> Result<Self::State, CfrTraversalError> {
             let before = self.game.node(&state.0)?;
             let next = self.game.apply_action(&state.0, action)?;
-            let stop = match before {
+            // Stop only after the traverser has actually visited and
+            // expanded a target information set. Stopping at the preceding
+            // opponent Call would cut off target B before it can be observed.
+            let stop = matches!(
+                before,
                 LazyMccfrNode::Decision { information_set, .. }
-                    if self.targets.contains(&information_set) => true,
-                LazyMccfrNode::Decision { information_set, .. }
-                    if information_set == self.second_response && action == self.second_action => true,
-                _ => false,
-            };
+                    if self.targets.contains(&information_set)
+            );
             Ok((next, stop))
         }
 
@@ -2391,8 +2390,6 @@ mod tests {
 
         let traversal = ThreePlayerMultiTargetAverageTraversal {
             game: &game,
-            second_response: second_after_bet.information_set,
-            second_action: second_call,
             targets: [target_a, target_b],
         };
         let mut accumulated = 0_u64;
