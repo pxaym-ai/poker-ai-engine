@@ -109,6 +109,57 @@ impl NlhePlayerObservation {
         })
     }
 
+    /// Build a history key using an explicitly owned interner.
+    pub fn information_set_key_with_interner(
+        &self,
+        private_hand_bucket: u32,
+        public_state_bucket: u32,
+        betting_history_bucket: u64,
+        interner: &mut BettingHistoryInterner,
+    ) -> InformationSetKey {
+        let history = self.public.betting_history.iter().map(|event| BettingHistoryEventKey {
+            player: event.player,
+            action: match event.action {
+                crate::nlhe::BettingActionKind::Fold => 1,
+                crate::nlhe::BettingActionKind::Check => 2,
+                crate::nlhe::BettingActionKind::Call => 3,
+                crate::nlhe::BettingActionKind::Bet => 4,
+                crate::nlhe::BettingActionKind::Raise => 5,
+                crate::nlhe::BettingActionKind::AllIn => 6,
+            },
+            amount_to_bb_bits: event.amount_to_bb.to_bits(),
+        }).collect();
+        InformationSetKey {
+            player: self.player as u8,
+            street: self.public.street,
+            private_hand_bucket,
+            public_state_bucket,
+            betting_history_bucket,
+            betting_history_id: interner.intern(history),
+        }
+    }
+
+    pub fn abstracted_decision_view_with_interner<A: NlheInformationSetAbstraction>(
+        &self,
+        betting: &BettingRoundState,
+        abstraction: &A,
+        interner: &mut BettingHistoryInterner,
+    ) -> Result<NlheDecisionView, NlheObservationError> {
+        self.validate_betting_state(betting)?;
+        let actions = betting.legal_actions()?;
+        if actions.is_empty() {
+            return Err(NlheObservationError::Betting(BettingRoundError::NoActionAvailable));
+        }
+        let information_set = self.information_set_key_with_interner(
+            abstraction.private_hand_bucket(self),
+            abstraction.public_state_bucket(self),
+            abstraction.betting_history_bucket(self),
+            interner,
+        );
+        Ok(NlheDecisionView { player: self.player, information_set, actions })
+    }
+
+
     /// Build the information set through an abstraction that receives only
     /// this player's observation. Hidden deal state is not part of this API.
     pub fn abstracted_decision_view<A: NlheInformationSetAbstraction>(
