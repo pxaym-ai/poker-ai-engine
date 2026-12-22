@@ -1439,11 +1439,13 @@ mod tests {
     }
 
 
-    struct TruncatedPostflopTraversal<'a> {
-        game: &'a NlheMccfrGame<TraversalMergedBuckets>,
+    struct TruncatedPostflopTraversal<'a, A: NlheInformationSetAbstraction> {
+        game: &'a NlheMccfrGame<A>,
     }
 
-    impl LazyMccfrGame for TruncatedPostflopTraversal<'_> {
+    impl<A: NlheInformationSetAbstraction> LazyMccfrGame
+        for TruncatedPostflopTraversal<'_, A>
+    {
         type State = (NlheMccfrState, bool);
 
         fn node(&self, state: &Self::State) -> Result<LazyMccfrNode, CfrTraversalError> {
