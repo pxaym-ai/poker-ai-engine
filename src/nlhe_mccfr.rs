@@ -779,4 +779,51 @@ mod tests {
         );
     }
 
+
+
+    #[test]
+    fn accumulated_average_policy_selects_and_applies_a_real_legal_action() {
+        let public = public_state();
+        let observation = NlhePlayerObservation::new(
+            0,
+            [card(Rank::Ace, Suit::Spades), card(Rank::King, Suit::Spades)],
+            public.clone(),
+        ).unwrap();
+        let mut betting = BettingRoundState::new(
+            public.players, 0, 0, 1.5, 1.0, 1.0,
+        ).unwrap();
+        let abstraction = ExactPrivateHandAbstraction::new(ObservationOnlyBuckets);
+        let view = observation.abstracted_decision_view(&betting, &abstraction).unwrap();
+        assert!(view.actions().contains(&PlayerAction::Call));
+
+        // Seed the information set with a genuine accumulated average policy
+        // that assigns all probability to the ordinary Call action.
+        let average_strategy: Vec<f64> = view.actions().iter()
+            .map(|action| if *action == PlayerAction::Call { 1.0 } else { 0.0 })
+            .collect();
+        let mut store = InformationSetStore::new();
+        store.accumulate_strategy_distribution(
+            view.information_set,
+            &average_strategy,
+            1.0,
+        ).unwrap();
+
+        let policy = average_policy_for_decision(&view, &store)
+            .unwrap()
+            .expect("average strategy was accumulated");
+        let selected = select_policy_action(&policy, 0.5).unwrap();
+        assert_eq!(selected, PlayerAction::Call);
+
+        let action_index = view.actions().iter()
+            .position(|action| *action == selected)
+            .expect("selected action must belong to this decision view");
+        view.apply_index(&mut betting, action_index).unwrap();
+
+        // Verify the action changed the actual betting state, not just a
+        // detached policy representation.
+        assert!((betting.players()[0].committed_this_street_bb - 1.0).abs() < 1e-9);
+        assert!((betting.players()[0].stack_bb - 99.0).abs() < 1e-9);
+        assert!((betting.pot_bb() - 2.5).abs() < 1e-9);
+        assert_eq!(betting.current_player(), Some(1));
+    }
 }
