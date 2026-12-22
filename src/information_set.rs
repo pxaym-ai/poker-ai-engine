@@ -8,7 +8,10 @@ use crate::street::Street;
 /// The abstraction identifiers are supplied by the caller. They should encode
 /// only information available to the acting player: private-hand bucket,
 /// public-state bucket, and betting-history bucket. Do not put opponents'
-/// hidden cards into this key.
+/// hidden cards into this key. The history bucket must preserve perfect-recall
+/// distinctions (including the player's own action sequence); lossy hashes and
+/// history-length-only buckets cannot by themselves justify exact inclusion
+/// probabilities or information-set merging.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct InformationSetKey {
     pub player: u8,
