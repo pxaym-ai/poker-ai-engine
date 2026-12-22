@@ -368,9 +368,12 @@ pub struct NlhePolicyAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NlhePolicyError {
     ActionCountMismatch,
+    ActionViewMismatch,
+    StaleDecisionView,
     InvalidAverageStrategy,
     InvalidSample,
     EmptyPolicy,
+    Observation(NlheObservationError),
 }
 
 /// Map an actually accumulated average strategy onto the exact legal actions
@@ -435,6 +438,37 @@ pub fn select_policy_action(
     // Floating-point summation can leave the final cumulative value a few
     // ulps below one; the normalized policy's last positive action is safe.
     last_positive.ok_or(NlhePolicyError::InvalidAverageStrategy)
+}
+
+/// Select and apply an action only when the policy, decision view, and live
+/// betting state still describe the same legal decision. This prevents a
+/// same-length but differently ordered action list from silently selecting
+/// the wrong move, and rejects decision views retained across state changes.
+pub fn apply_policy_action(
+    view: &NlheDecisionView,
+    betting: &mut BettingRoundState,
+    policy: &[NlhePolicyAction],
+    sample: f64,
+) -> Result<PlayerAction, NlhePolicyError> {
+    if policy.iter().map(|item| item.action).ne(view.actions.iter().copied()) {
+        return Err(NlhePolicyError::ActionViewMismatch);
+    }
+
+    let live_actions = betting.legal_actions()
+        .map_err(|_| NlhePolicyError::StaleDecisionView)?;
+    if betting.current_player() != Some(view.player)
+        || live_actions.as_slice() != view.actions()
+    {
+        return Err(NlhePolicyError::StaleDecisionView);
+    }
+
+    let selected = select_policy_action(policy, sample)?;
+    let index = view.actions.iter()
+        .position(|action| *action == selected)
+        .ok_or(NlhePolicyError::ActionViewMismatch)?;
+    view.apply_index(betting, index)
+        .map_err(NlhePolicyError::Observation)?;
+    Ok(selected)
 }
 
 impl NlheDecisionView {
@@ -811,13 +845,8 @@ mod tests {
         let policy = average_policy_for_decision(&view, &store)
             .unwrap()
             .expect("average strategy was accumulated");
-        let selected = select_policy_action(&policy, 0.5).unwrap();
+        let selected = apply_policy_action(&view, &mut betting, &policy, 0.5).unwrap();
         assert_eq!(selected, PlayerAction::Call);
-
-        let action_index = view.actions().iter()
-            .position(|action| *action == selected)
-            .expect("selected action must belong to this decision view");
-        view.apply_index(&mut betting, action_index).unwrap();
 
         // Verify the action changed the actual betting state, not just a
         // detached policy representation.
@@ -826,4 +855,85 @@ mod tests {
         assert!((betting.pot_bb() - 2.5).abs() < 1e-9);
         assert_eq!(betting.current_player(), Some(1));
     }
+    #[test]
+    fn policy_application_rejects_same_length_action_view_mismatch() {
+        let public = public_state();
+        let observation = NlhePlayerObservation::new(
+            0,
+            [card(Rank::Ace, Suit::Spades), card(Rank::King, Suit::Spades)],
+            public.clone(),
+        ).unwrap();
+        let mut betting = BettingRoundState::new(public.players, 0, 0, 1.5, 1.0, 1.0).unwrap();
+        let abstraction = ExactPrivateHandAbstraction::new(ObservationOnlyBuckets);
+        let view = observation.abstracted_decision_view(&betting, &abstraction).unwrap();
+        let mut policy: Vec<NlhePolicyAction> = view.actions().iter().copied()
+            .map(|action| NlhePolicyAction { action, probability: 0.0 })
+            .collect();
+        policy[0].action = PlayerAction::AllIn;
+        policy[0].probability = 1.0;
+        assert_eq!(
+            apply_policy_action(&view, &mut betting, &policy, 0.5),
+            Err(NlhePolicyError::ActionViewMismatch),
+        );
+        assert_eq!(betting.current_player(), Some(0));
+        assert!((betting.pot_bb() - 1.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn policy_application_rejects_a_stale_decision_view() {
+        let public = public_state();
+        let observation = NlhePlayerObservation::new(
+            0,
+            [card(Rank::Ace, Suit::Spades), card(Rank::King, Suit::Spades)],
+            public.clone(),
+        ).unwrap();
+        let mut betting = BettingRoundState::new(public.players, 0, 0, 1.5, 1.0, 1.0).unwrap();
+        let abstraction = ExactPrivateHandAbstraction::new(ObservationOnlyBuckets);
+        let view = observation.abstracted_decision_view(&betting, &abstraction).unwrap();
+        let policy: Vec<NlhePolicyAction> = view.actions().iter().copied()
+            .map(|action| NlhePolicyAction {
+                action,
+                probability: if action == PlayerAction::Call { 1.0 } else { 0.0 },
+            })
+            .collect();
+        betting.apply_action(0, PlayerAction::Call).unwrap();
+        assert_eq!(
+            apply_policy_action(&view, &mut betting, &policy, 0.5),
+            Err(NlhePolicyError::StaleDecisionView),
+        );
+    }
+
+    #[test]
+    fn accumulated_average_policy_applies_a_normal_raise_to_live_state() {
+        let mut public = public_state();
+        public.current_bet_bb = 0.0;
+        public.players[0].committed_this_street_bb = 0.0;
+        public.players[1].committed_this_street_bb = 0.0;
+        public.players[1].stack_bb = 100.0;
+        public.pot_bb = 0.0;
+        let observation = NlhePlayerObservation::new(
+            0,
+            [card(Rank::Ace, Suit::Spades), card(Rank::King, Suit::Spades)],
+            public.clone(),
+        ).unwrap();
+        let mut betting = BettingRoundState::new(public.players, 0, 0, 0.0, 0.0, 1.0).unwrap();
+        let abstraction = ExactPrivateHandAbstraction::new(ObservationOnlyBuckets);
+        let view = observation.abstracted_decision_view(&betting, &abstraction).unwrap();
+        let raise = view.actions().iter().copied()
+            .find(|action| matches!(action, PlayerAction::BetTo(_) | PlayerAction::RaiseTo(_)))
+            .expect("a normal bet or raise should be legal at the unopened pot");
+        let policy: Vec<NlhePolicyAction> = view.actions().iter().copied()
+            .map(|action| NlhePolicyAction {
+                action,
+                probability: if action == raise { 1.0 } else { 0.0 },
+            })
+            .collect();
+
+        let selected = apply_policy_action(&view, &mut betting, &policy, 0.5).unwrap();
+        assert_eq!(selected, raise);
+        assert!(betting.pot_bb() > 0.0);
+        assert!(betting.players()[0].committed_this_street_bb > 0.0);
+        assert_eq!(betting.current_player(), Some(1));
+    }
+
 }
