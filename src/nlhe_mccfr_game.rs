@@ -1846,6 +1846,71 @@ mod tests {
     }
 
     #[test]
+    fn real_nlhe_unknown_postflop_inclusion_skips_average_but_keeps_regret_traversal() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.starting_stack_bb = 10.0;
+        let (game, mut root) =
+            NlheMccfrGame::new(config, 0, &[], MultiActionExactBuckets).unwrap();
+
+        // Build a genuine heads-up flop state with the opponent acting first.
+        for draw in [0.0, 0.0, 0.0, 0.0] {
+            root = game.sample_chance(&root, draw).unwrap().0;
+        }
+        let preflop = game.decision_view(&root).unwrap();
+        let call = preflop.actions().iter()
+            .position(|action| *action == PlayerAction::Call).unwrap();
+        root = game.apply_action(&root, call).unwrap();
+        let big_blind = game.decision_view(&root).unwrap();
+        let check = big_blind.actions().iter()
+            .position(|action| *action == PlayerAction::Check).unwrap();
+        root = game.apply_action(&root, check).unwrap();
+        for draw in [0.0, 0.0, 0.0, 0.0] {
+            root = game.sample_chance(&root, draw).unwrap().0;
+        }
+        assert_eq!(root.deal.board().len(), 3);
+        assert_eq!(root.betting.current_player(), Some(1));
+
+        let opponent = game.decision_view(&root).unwrap();
+        let mut store = InformationSetStore::new();
+        let opponent_regrets = (0..opponent.action_count())
+            .map(|index| (index + 1) as f64)
+            .collect::<Vec<_>>();
+        store.add_regret_deltas(opponent.information_set, &opponent_regrets).unwrap();
+
+        let opponent_check = opponent.actions().iter()
+            .position(|action| *action == PlayerAction::Check).unwrap();
+        let after_opponent = game.apply_action(&root, opponent_check).unwrap();
+        let target = game.decision_view(&after_opponent).unwrap().information_set;
+        assert_eq!(target.player, 0);
+
+        // This abstraction uses a lossy multi-action history fingerprint,
+        // so it must not opt into an allegedly exact inclusion probability.
+        assert_eq!(
+            game.average_strategy_inclusion_probability_with_store(
+                &root, target, 0, &store,
+            ).unwrap(),
+            None,
+        );
+
+        let stats = sample_lazy_traversal(
+            &TruncatedPostflopTraversal { game: &game },
+            &(root, false),
+            2,
+            0,
+            &mut store,
+            7,
+        ).unwrap();
+
+        assert_eq!(stats.average_strategy_skipped_information_sets, 1);
+        assert_eq!(stats.average_strategy_accumulated_information_sets, 0);
+        assert!(
+            store.current_strategy_if_present(target).is_some(),
+            "the traverser's real NLHE decision must still be visited and initialized for regret traversal",
+        );
+    }
+
+    #[test]
     fn heads_up_postflop_second_actor_ht_average_is_unbiased() {
         const SAMPLES: u64 = 12_000;
         let mut config = NlheConfig::six_max_default();
