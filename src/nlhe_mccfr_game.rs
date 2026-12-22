@@ -681,7 +681,7 @@ mod tests {
         fn average_strategy_inclusion_probability_with_store(
             &self,
             root: &Self::State,
-            information_set: InformationSetKey,
+            information_set: crate::information_set::InformationSetKey,
             traverser: usize,
             store: &InformationSetStore,
         ) -> Result<Option<f64>, CfrTraversalError> {
@@ -748,7 +748,7 @@ mod tests {
             "mean total strategy weight {}, expected 1.0", total / SAMPLES as f64);
         let expected_action = total / target_sum.len() as f64;
         for (index, value) in target_sum.iter().enumerate() {
-            assert!((*value - expected_action).abs() / SAMPLES as f64 < 0.025,
+            assert!((*value - expected_action).abs() / (SAMPLES as f64) < 0.025,
                 "action {index}: observed mean {}, expected {}",
                 *value / SAMPLES as f64, expected_action / SAMPLES as f64);
         }
