@@ -202,6 +202,61 @@ fn walk<G: LazyMccfrGame>(
     }
 }
 
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LazyMccfrIterationStats {
+    pub iteration: u64,
+    pub visited_states: u64,
+    pub updated_information_sets: u64,
+    pub sampled_utilities: Vec<Vec<f64>>,
+}
+
+/// Iterative multi-player external-sampling MCCFR over a lazy game adapter.
+pub struct LazyMccfrSolver<G: LazyMccfrGame> {
+    game: G,
+    root: G::State,
+    player_count: usize,
+    store: InformationSetStore,
+    seed: u64,
+    iteration: u64,
+}
+
+impl<G: LazyMccfrGame> LazyMccfrSolver<G> {
+    pub fn new(game: G, root: G::State, player_count: usize, seed: u64)
+        -> Result<Self, CfrTraversalError>
+    {
+        if !(2..=9).contains(&player_count) {
+            return Err(CfrTraversalError::InvalidPlayerCount);
+        }
+        Ok(Self { game, root, player_count, store: InformationSetStore::new(), seed, iteration: 0 })
+    }
+
+    pub fn iteration(&self) -> u64 { self.iteration }
+    pub fn store(&self) -> &InformationSetStore { &self.store }
+
+    pub fn step(&mut self) -> Result<LazyMccfrIterationStats, CfrTraversalError> {
+        let mut visited_states = 0;
+        let mut updated_information_sets = 0;
+        let mut sampled_utilities = Vec::with_capacity(self.player_count);
+        for traverser in 0..self.player_count {
+            let pass_seed = self.seed
+                .wrapping_add(self.iteration.wrapping_mul(0x9E3779B97F4A7C15))
+                .wrapping_add((traverser as u64).wrapping_mul(0xD1B54A32D192ED03));
+            let stats = sample_lazy_traversal(
+                &self.game, &self.root, self.player_count, traverser,
+                &mut self.store, pass_seed,
+            )?;
+            visited_states += stats.visited_states;
+            updated_information_sets += stats.updated_information_sets;
+            sampled_utilities.push(stats.utility);
+        }
+        self.iteration += 1;
+        Ok(LazyMccfrIterationStats {
+            iteration: self.iteration, visited_states, updated_information_sets, sampled_utilities,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
