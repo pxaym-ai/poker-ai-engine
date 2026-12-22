@@ -940,6 +940,7 @@ mod tests {
             observation.public_state().betting_history.len() as u64
         }
         fn preflop_first_actor_information_set_is_root_only(&self) -> bool { true }
+        fn postflop_multiway_information_set_union_is_exact(&self) -> bool { true }
     }
 
     #[test]
@@ -2062,7 +2063,7 @@ mod tests {
     }
 
     #[test]
-    fn three_player_postflop_target_after_two_distinct_opponent_samples_stays_unknown() {
+    fn three_player_postflop_joint_inclusion_probability_is_exact_after_two_opponent_samples() {
         let mut config = NlheConfig::six_max_default();
         config.player_count = 3;
         let (game, mut state) =
@@ -2117,8 +2118,6 @@ mod tests {
             .position(|action| *action == PlayerAction::Check).unwrap();
         let after_first_check = game.apply_action(&traversal_root, first_check).unwrap();
         let second_opponent = game.decision_view(&after_first_check).unwrap();
-        let second_check = second_opponent.actions().iter()
-            .position(|action| *action == PlayerAction::Check).unwrap();
         let expected = (1.0 / first_opponent.action_count() as f64)
             * (1.0 / second_opponent.action_count() as f64);
 
