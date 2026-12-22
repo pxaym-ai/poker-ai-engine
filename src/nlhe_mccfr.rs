@@ -6,7 +6,7 @@
 
 use crate::betting_round::{BettingRoundError, BettingRoundState, PlayerAction};
 use crate::card::Card;
-use crate::information_set::InformationSetKey;
+use crate::information_set::{intern_betting_history, BettingHistoryEventKey, InformationSetKey};
 use crate::nlhe::{PublicGameState, PublicStateError};
 use crate::street::Street;
 
@@ -73,6 +73,18 @@ impl NlhePlayerObservation {
             private_hand_bucket,
             public_state_bucket,
             betting_history_bucket,
+            betting_history_id: intern_betting_history(self.public.betting_history.iter().map(|event| BettingHistoryEventKey {
+                player: event.player,
+                action: match event.action {
+                    crate::nlhe::BettingActionKind::Fold => 1,
+                    crate::nlhe::BettingActionKind::Check => 2,
+                    crate::nlhe::BettingActionKind::Call => 3,
+                    crate::nlhe::BettingActionKind::Bet => 4,
+                    crate::nlhe::BettingActionKind::Raise => 5,
+                    crate::nlhe::BettingActionKind::AllIn => 6,
+                },
+                amount_to_bb_bits: event.amount_to_bb.to_bits(),
+            }).collect()),
         }
     }
 
