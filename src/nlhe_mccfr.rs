@@ -359,6 +359,7 @@ mod tests {
             private_hand_bucket: 10,
             public_state_bucket: 20,
             betting_history_bucket: 30,
+            betting_history_id: 0,
         };
         let variants = [
             InformationSetKey { player: 1, ..base },
