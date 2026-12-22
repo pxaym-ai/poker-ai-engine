@@ -64,7 +64,10 @@ impl CfrSolver {
 
     /// Execute one complete iteration, traversing every player once.
     pub fn step(&mut self) -> Result<CfrIterationStats, CfrSolverError> {
-        let before = self.store.average_strategy_snapshot();
+        let before = self.store.accumulated_average_strategy_snapshot()
+            .map_err(|error| CfrSolverError::Traversal(
+                CfrTraversalError::InformationSet(error),
+            ))?;
         let mut visited_nodes = 0;
         let mut updated_information_sets = 0;
         let mut player_utilities = Vec::with_capacity(self.player_count);
@@ -77,7 +80,10 @@ impl CfrSolver {
         }
 
         self.iteration += 1;
-        let after = self.store.average_strategy_snapshot();
+        let after = self.store.accumulated_average_strategy_snapshot()
+            .map_err(|error| CfrSolverError::Traversal(
+                CfrTraversalError::InformationSet(error),
+            ))?;
         let mut max_strategy_delta: Option<f64> = None;
         for (key, old_strategy) in &before {
             if let Some(new_strategy) = after.get(key) {
