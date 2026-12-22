@@ -154,10 +154,11 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             });
         }
 
-        if let Some(_) = state.betting.current_player() {
-            if state.deal.phase() == NlheDealPhase::HoleCards {
-                return Err(CfrTraversalError::InvalidGameState);
-            }
+        if state.deal.phase() == NlheDealPhase::HoleCards {
+            return Ok(LazyMccfrNode::Chance);
+        }
+
+        if state.betting.current_player().is_some() {
             let view = self.decision_view(state)?;
             return Ok(LazyMccfrNode::Decision {
                 player: view.player,
@@ -374,5 +375,69 @@ mod tests {
         assert_eq!(observation.hole_cards().len(), 2);
         assert_eq!(observation.player(), 0);
     }
+
+    #[test]
+    fn completed_preflop_advances_to_flop_turn_and_river_decisions() {
+        let (game, mut state) = game();
+        for _ in 0..4 {
+            state = game.sample_chance(&state, 0.37).unwrap().0;
+        }
+
+        // Heads-up preflop: button/small blind calls, big blind checks.
+        let view = game.decision_view(&state).unwrap();
+        let call = view.actions().iter().position(|action| *action == PlayerAction::Call).unwrap();
+        state = game.apply_action(&state, call).unwrap();
+        let view = game.decision_view(&state).unwrap();
+        let check = view.actions().iter().position(|action| *action == PlayerAction::Check).unwrap();
+        state = game.apply_action(&state, check).unwrap();
+        assert!(state.betting.is_complete());
+        assert_eq!(game.node(&state).unwrap(), LazyMccfrNode::Chance);
+
+        // Burn + three flop cards. The last card starts postflop betting.
+        while state.deal.board().len() < 3 {
+            state = game.sample_chance(&state, 0.37).unwrap().0;
+        }
+        assert_eq!(state.deal.phase(), NlheDealPhase::BurnTurn);
+        assert_eq!(state.betting.current_player(), Some(1));
+        assert_eq!(state.betting.current_bet_bb(), 0.0);
+        assert_eq!(state.betting.players()[0].committed_this_street_bb, 0.0);
+        assert_eq!(state.betting.players()[0].total_committed_bb, 1.0);
+        assert_eq!(game.observation(&state).unwrap().street(), Street::Flop);
+
+        // Check through the flop, then deal turn and begin a fresh round.
+        for _ in 0..2 {
+            let view = game.decision_view(&state).unwrap();
+            let check = view.actions().iter().position(|action| *action == PlayerAction::Check).unwrap();
+            state = game.apply_action(&state, check).unwrap();
+        }
+        while state.deal.board().len() < 4 {
+            state = game.sample_chance(&state, 0.37).unwrap().0;
+        }
+        assert_eq!(state.betting.current_player(), Some(1));
+        assert_eq!(game.observation(&state).unwrap().street(), Street::Turn);
+
+        // Check through the turn, then deal river and begin the final round.
+        for _ in 0..2 {
+            let view = game.decision_view(&state).unwrap();
+            let check = view.actions().iter().position(|action| *action == PlayerAction::Check).unwrap();
+            state = game.apply_action(&state, check).unwrap();
+        }
+        while state.deal.board().len() < 5 {
+            state = game.sample_chance(&state, 0.37).unwrap().0;
+        }
+        assert_eq!(state.betting.current_player(), Some(1));
+        assert_eq!(game.observation(&state).unwrap().street(), Street::River);
+        assert_eq!(state.deal.phase(), NlheDealPhase::Complete);
+
+        // River decisions are exposed, but showdown utility is intentionally
+        // not fabricated until a proper evaluator/settlement is implemented.
+        for _ in 0..2 {
+            let view = game.decision_view(&state).unwrap();
+            let check = view.actions().iter().position(|action| *action == PlayerAction::Check).unwrap();
+            state = game.apply_action(&state, check).unwrap();
+        }
+        assert_eq!(game.node(&state), Err(CfrTraversalError::InvalidGameState));
+    }
+
 
 }
