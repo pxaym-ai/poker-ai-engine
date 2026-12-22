@@ -81,10 +81,10 @@ pub fn settle_showdown(
         .map(|player| player.total_committed_bb)
         .collect();
     levels.sort_by(f64::total_cmp);
-    levels.dedup_by(|a, b| (*a - *b).abs() <= EPSILON);
+    levels.dedup_by(|a, b| *a == *b);
     if let Some(&highest) = levels.last() {
         let top: Vec<usize> = players.iter().enumerate()
-            .filter_map(|(i, p)| ((p.total_committed_bb - highest).abs() <= EPSILON).then_some(i))
+            .filter_map(|(i, p)| (p.total_committed_bb == highest).then_some(i))
             .collect();
         if top.len() == 1 && levels.len() >= 2 {
             let second = levels[levels.len() - 2];
@@ -126,7 +126,7 @@ pub fn settle_showdown(
         if winners.is_empty() {
             return Err(ShowdownError::SidePot(SidePotError::NoEligiblePlayerForPot));
         }
-        let pot_rake = if total_pot_bb > EPSILON {
+        let pot_rake = if total_pot_bb > 0.0 {
             rake_bb * pot.amount_bb / total_pot_bb
         } else { 0.0 };
         let share = (pot.amount_bb - pot_rake) / winners.len() as f64;
@@ -228,6 +228,33 @@ mod tests {
         let result = settle_showdown(&players, &hands, &board(), 0.0, None).unwrap();
         assert!((result.utilities[0] - 10.0).abs() < EPSILON);
         assert!((result.utilities[1] + 10.0).abs() < EPSILON);
+    }
+
+
+    #[test]
+    fn tiny_pot_still_applies_and_accounts_for_rake() {
+        let players = [player(1e-10, false), player(1e-10, false)];
+        let hands = [
+            [c(Rank::Ace, Suit::Spades), c(Rank::Ace, Suit::Hearts)],
+            [c(Rank::King, Suit::Spades), c(Rank::King, Suit::Hearts)],
+        ];
+        let result = settle_showdown(&players, &hands, &board(), 0.03, None).unwrap();
+        assert!((result.total_pot_bb - 2e-10).abs() < 1e-20);
+        assert!((result.rake_bb - 6e-12).abs() < 1e-22);
+        assert!((result.utilities.iter().sum::<f64>() + result.rake_bb).abs() < 1e-22);
+    }
+
+    #[test]
+    fn nearby_distinct_contributions_return_the_exact_uncalled_excess() {
+        let players = [player(2e-10, false), player(1e-10, false)];
+        let hands = [
+            [c(Rank::Ace, Suit::Spades), c(Rank::Ace, Suit::Hearts)],
+            [c(Rank::King, Suit::Spades), c(Rank::King, Suit::Hearts)],
+        ];
+        let result = settle_showdown(&players, &hands, &board(), 0.0, None).unwrap();
+        assert!((result.uncalled_refunds_bb[0] - 1e-10).abs() < 1e-20);
+        assert!((result.total_pot_bb - 2e-10).abs() < 1e-20);
+        assert!((result.utilities.iter().sum::<f64>()).abs() < 1e-20);
     }
 
     #[test]
