@@ -1345,6 +1345,158 @@ mod tests {
     }
 
 
+    /// Continue through the traverser's first response and stop only after
+    /// the selected target information set has been visited. This preserves
+    /// the real NLHE action sequence leading to a later decision.
+    struct TruncatedAtInformationSetTraversal<'a, A: NlheInformationSetAbstraction> {
+        game: &'a NlheMccfrGame<A>,
+        stop_after: crate::information_set::InformationSetKey,
+    }
+
+    impl<A: NlheInformationSetAbstraction> LazyMccfrGame
+        for TruncatedAtInformationSetTraversal<'_, A>
+    {
+        type State = (NlheMccfrState, bool);
+
+        fn node(&self, state: &Self::State) -> Result<LazyMccfrNode, CfrTraversalError> {
+            if state.1 {
+                return Ok(LazyMccfrNode::Terminal { utilities: vec![0.0, 0.0] });
+            }
+            self.game.node(&state.0)
+        }
+
+        fn sample_chance(
+            &self,
+            state: &Self::State,
+            draw: f64,
+        ) -> Result<(Self::State, f64), CfrTraversalError> {
+            let (next, probability) = self.game.sample_chance(&state.0, draw)?;
+            Ok(((next, false), probability))
+        }
+
+        fn apply_action(
+            &self,
+            state: &Self::State,
+            action: usize,
+        ) -> Result<Self::State, CfrTraversalError> {
+            let before = self.game.node(&state.0)?;
+            let next = self.game.apply_action(&state.0, action)?;
+            let stop = matches!(before,
+                LazyMccfrNode::Decision { information_set, .. }
+                    if information_set == self.stop_after
+            );
+            Ok((next, stop))
+        }
+
+        fn average_strategy_inclusion_probability_with_store(
+            &self,
+            root: &Self::State,
+            information_set: crate::information_set::InformationSetKey,
+            traverser: usize,
+            store: &InformationSetStore,
+        ) -> Result<Option<f64>, CfrTraversalError> {
+            self.game.average_strategy_inclusion_probability_with_store(
+                &root.0, information_set, traverser, store,
+            )
+        }
+    }
+
+    #[test]
+    fn heads_up_postflop_multi_raise_inclusion_matches_exact_policy_product() {
+        const SAMPLES: u64 = 20_000;
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.starting_stack_bb = 10.0;
+        let (game, mut root) =
+            NlheMccfrGame::new(config, 0, &[], MultiActionExactBuckets).unwrap();
+
+        // Reach a genuine heads-up flop through the NLHE adapter.
+        for draw in [0.0, 0.0, 0.0, 0.0] {
+            root = game.sample_chance(&root, draw).unwrap().0;
+        }
+        let preflop = game.decision_view(&root).unwrap();
+        let call = preflop.actions().iter()
+            .position(|action| *action == PlayerAction::Call).unwrap();
+        root = game.apply_action(&root, call).unwrap();
+        let big_blind = game.decision_view(&root).unwrap();
+        let check = big_blind.actions().iter()
+            .position(|action| *action == PlayerAction::Check).unwrap();
+        root = game.apply_action(&root, check).unwrap();
+        for draw in [0.0, 0.0, 0.0, 0.0] {
+            root = game.sample_chance(&root, draw).unwrap().0;
+        }
+        assert_eq!(root.deal.board().len(), 3);
+        assert_eq!(root.betting.current_player(), Some(1));
+
+        // Construct the target via a real bet -> raise -> re-raise sequence.
+        let first_opponent = game.decision_view(&root).unwrap();
+        let first_bet = first_opponent.actions().iter()
+            .position(|action| matches!(action, PlayerAction::BetTo(_))).unwrap();
+        let after_bet = game.apply_action(&root, first_bet).unwrap();
+        let first_traverser = game.decision_view(&after_bet).unwrap();
+        let first_raise = first_traverser.actions().iter()
+            .position(|action| matches!(action, PlayerAction::RaiseTo(_))).unwrap();
+        let after_raise = game.apply_action(&after_bet, first_raise).unwrap();
+        let second_opponent = game.decision_view(&after_raise).unwrap();
+        let second_raise = second_opponent.actions().iter()
+            .position(|action| matches!(action, PlayerAction::RaiseTo(_))).unwrap();
+        let after_reraise = game.apply_action(&after_raise, second_raise).unwrap();
+        let target_view = game.decision_view(&after_reraise).unwrap();
+        let target = target_view.information_set;
+        assert_eq!(target.player, 0);
+        assert_eq!(target_view.actions().iter().any(|action|
+            matches!(action, PlayerAction::Fold)), true);
+        assert_eq!(target_view.actions().iter().any(|action|
+            matches!(action, PlayerAction::Call)), true);
+
+        // Give the opponent P(first bet)=1/2 and, conditional on facing
+        // the traverser's raise, P(re-raise)=2/5. All other mass is assigned
+        // to check/call, so the target's exact inclusion is 1/2 * 2/5 = 1/5.
+        let mut store = InformationSetStore::new();
+        let mut first_policy = vec![0.0; first_opponent.action_count()];
+        let first_check = first_opponent.actions().iter()
+            .position(|action| *action == PlayerAction::Check).unwrap();
+        let first_all_in = first_opponent.actions().iter()
+            .position(|action| *action == PlayerAction::AllIn).unwrap();
+        first_policy[first_check] = 0.2;
+        first_policy[first_bet] = 0.5;
+        first_policy[first_all_in] = 0.3;
+        store.add_regret_deltas(first_opponent.information_set, &first_policy).unwrap();
+
+        let mut second_policy = vec![0.0; second_opponent.action_count()];
+        let second_call = second_opponent.actions().iter()
+            .position(|action| *action == PlayerAction::Call).unwrap();
+        second_policy[second_call] = 0.6;
+        second_policy[second_raise] = 0.4;
+        store.add_regret_deltas(second_opponent.information_set, &second_policy).unwrap();
+
+        let exact = game.average_strategy_inclusion_probability_with_store(
+            &root, target, 0, &store,
+        ).unwrap().unwrap();
+        assert!((exact - 0.2).abs() < 1e-12,
+            "multi-raise inclusion probability {exact}, expected 0.2");
+
+        // Monte Carlo HT accumulation must converge to the traverser's own
+        // reach at the target. The first response has four legal actions and
+        // uses the uniform initial strategy, hence own reach is 1/4.
+        let traversal = TruncatedAtInformationSetTraversal {
+            game: &game,
+            stop_after: target,
+        };
+        for seed in 1..=SAMPLES {
+            sample_lazy_traversal(
+                &traversal, &(root.clone(), false), 2, 0, &mut store, seed,
+            ).unwrap();
+        }
+        let sums = store.strategy_sum_snapshot();
+        let target_sum = sums.get(&target)
+            .expect("multi-raise target average strategy must be accumulated");
+        let mean_weight = target_sum.iter().sum::<f64>() / SAMPLES as f64;
+        assert!((mean_weight - 0.25).abs() < 0.025,
+            "multi-raise mean HT weight {mean_weight}, expected traverser own reach 0.25");
+    }
+
+
     #[test]
     fn heads_up_turn_and_river_second_actor_inclusion_is_exact_and_unbiased() {
         const SAMPLES: u64 = 6_000;
