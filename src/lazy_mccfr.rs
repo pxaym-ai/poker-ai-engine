@@ -508,6 +508,8 @@ impl<G: LazyMccfrGame> LazyMccfrSolver<G> {
 mod tests {
     use super::*;
     use crate::street::Street;
+    use crate::cfr_traversal::CfrGameNode;
+    use crate::mccfr::accumulate_full_average;
     use std::cell::Cell;
 
     struct TinyLazyGame {
@@ -670,24 +672,50 @@ mod tests {
     }
 
     #[test]
-    fn store_aware_opponent_policy_ht_matches_exact_expected_average() {
+    fn store_aware_lazy_average_matches_full_tree_cfr_in_expectation() {
         let info = key(0, 902);
-        let iterations = 20_000_u64;
-        let mut store = InformationSetStore::new();
-        // The opponent reaches the target branch with probability 1/4.
-        store.add_regret_deltas(key(1, 901), &[1.0, 3.0]).unwrap();
+        let iterations = 30_000_u64;
 
+        // Build the same extensive-form game as the lazy adapter. The opponent
+        // selects the target branch with probability 1/4 under regret matching.
+        let full_tree = CfrGameNode::Decision {
+            player: 1,
+            information_set: key(1, 901),
+            actions: vec![
+                CfrGameNode::Decision {
+                    player: 0,
+                    information_set: info,
+                    actions: vec![
+                        CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+                        CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+                    ],
+                },
+                CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+            ],
+        };
+
+        let mut full_tree_store = InformationSetStore::new();
+        full_tree_store.add_regret_deltas(key(1, 901), &[1.0, 3.0]).unwrap();
+        accumulate_full_average(&full_tree, 2, &mut full_tree_store).unwrap();
+        let exact = full_tree_store.strategy_sum_snapshot()[&info].clone();
+
+        let mut lazy_store = InformationSetStore::new();
+        lazy_store.add_regret_deltas(key(1, 901), &[1.0, 3.0]).unwrap();
         for seed in 1..=iterations {
             sample_lazy_traversal(
-                &StoreAwareInclusionGame, &0, 2, 0, &mut store, seed,
+                &StoreAwareInclusionGame, &0, 2, 0, &mut lazy_store, seed,
             ).unwrap();
         }
 
-        let observed = store.strategy_sum_snapshot()[&info].clone();
-        let expected = iterations as f64 * 0.5;
-        for value in observed {
-            assert!((value - expected).abs() / expected < 0.04,
-                "observed {value}, expected {expected}");
+        let observed = lazy_store.strategy_sum_snapshot()[&info].clone();
+        let expected = exact.iter().map(|weight| weight * iterations as f64).collect::<Vec<_>>();
+        for action in 0..2 {
+            let standard_error_bound = expected[action].abs().max(1.0) * 0.025;
+            assert!(
+                (observed[action] - expected[action]).abs() < standard_error_bound,
+                "action {action}: lazy estimate {}, full-tree expectation {}, tolerance {}",
+                observed[action], expected[action], standard_error_bound,
+            );
         }
     }
 
