@@ -1988,6 +1988,7 @@ mod tests {
                 (2, 0) | (3, 0) => Ok(4),
                 (2, 1) => Ok(5),
                 (3, 1) => Ok(6),
+                (4, 0 | 1) => Ok(5),
                 _ => Err(CfrTraversalError::EmptyDecisionActions),
             }
         }
