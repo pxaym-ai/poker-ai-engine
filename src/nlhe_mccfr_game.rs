@@ -783,8 +783,10 @@ mod tests {
             }
             hash
         }
+        // A 64-bit history fingerprint can collide. Keep this test fixture
+        // out of the exact-inclusion path until it uses a collision-free key.
         fn postflop_heads_up_multi_action_information_set_union_is_exact(&self) -> bool {
-            true
+            false
         }
     }
 
@@ -1822,12 +1824,9 @@ mod tests {
     }
 
     #[test]
-    fn heads_up_postflop_enumerator_matches_exact_multi_action_traversal() {
-        const SAMPLES: u64 = 8_000;
+    fn hashed_multi_action_history_bucket_does_not_opt_into_exact_inclusion() {
         let mut config = NlheConfig::six_max_default();
         config.player_count = 2;
-        // A short stack limits the postflop action tree to check/all-in and
-        // makes this exact enumeration oracle small and fully deterministic.
         config.starting_stack_bb = 2.0;
         let (game, mut root) =
             NlheMccfrGame::new(config, 0, &[], MultiActionExactBuckets).unwrap();
@@ -1846,39 +1845,21 @@ mod tests {
         for draw in [0.0, 0.0, 0.0, 0.0] {
             root = game.sample_chance(&root, draw).unwrap().0;
         }
-        assert_eq!(root.deal.board().len(), 3);
-        assert_eq!(root.betting.current_player(), Some(1));
 
         let opponent_view = game.decision_view(&root).unwrap();
         let check_index = opponent_view.actions().iter()
             .position(|action| *action == PlayerAction::Check).unwrap();
-        let mut regrets = vec![0.0; opponent_view.action_count()];
-        regrets[check_index] = 1.0;
-        let other = (0..regrets.len()).find(|index| *index != check_index).unwrap();
-        regrets[other] = 3.0;
-        let mut store = InformationSetStore::new();
-        store.add_regret_deltas(opponent_view.information_set, &regrets).unwrap();
-
         let after_check = game.apply_action(&root, check_index).unwrap();
         let target = game.decision_view(&after_check).unwrap().information_set;
-        let exact = game.average_strategy_inclusion_probability_with_store(
-            &root, target, 0, &store,
-        ).unwrap().unwrap();
-        assert!((exact - 0.25).abs() < 1e-12,
-            "enumerated inclusion probability {exact}, expected 0.25");
+        let store = InformationSetStore::new();
 
-        let traversal = TruncatedPostflopTraversal { game: &game };
-        for seed in 1..=SAMPLES {
-            let stats = sample_lazy_traversal(
-                &traversal, &(root.clone(), false), 2, 0, &mut store, seed,
-            ).unwrap();
-            assert_eq!(stats.average_strategy_skipped_information_sets, 0);
-        }
-        let sums = store.strategy_sum_snapshot();
-        let target_sum = sums.get(&target).expect("target average strategy should exist");
-        let mean_weight = target_sum.iter().sum::<f64>() / SAMPLES as f64;
-        assert!((mean_weight - 1.0).abs() < 0.06,
-            "mean HT weight {mean_weight}, expected 1.0");
+        assert_eq!(
+            game.average_strategy_inclusion_probability_with_store(
+                &root, target, 0, &store,
+            ).unwrap(),
+            None,
+            "a lossy history fingerprint must not authorize exact inclusion",
+        );
     }
 
     #[test]
