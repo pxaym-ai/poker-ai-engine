@@ -673,7 +673,14 @@ mod tests {
             action: usize,
         ) -> Result<Self::State, CfrTraversalError> {
             let actor = self.game.node(&state.0)?;
-            let next = self.game.apply_action(&state.0, action)?;
+            let next = self.game.apply_action(&state.0, action).unwrap_or_else(|error| {
+                panic!(
+                    "NLHE traversal action failed: actor={actor:?}, action={action}, phase={:?}, current={:?}, complete={}",
+                    state.0.deal_phase(),
+                    state.0.betting().current_player(),
+                    state.0.betting().is_complete(),
+                )
+            });
             let stop = matches!(actor, LazyMccfrNode::Decision { player, .. }
                 if player == self.traverser);
             Ok((next, stop))
