@@ -229,7 +229,7 @@ fn walk<G: LazyMccfrGame>(
                     let child = game.apply_action(state, action)?;
                     action_values.push(walk(
                         game, &child, player_count, traverser, store, rng,
-                        sampled_actions, averaged_information_sets, root,
+                        sampled_actions, averaged_information_sets, pending_average_strategy, root,
                         own_reach * strategy[action], regret_deltas, visited_states,
                         average_strategy_accumulated_information_sets, average_strategy_skipped_information_sets,
                     )?);
@@ -263,7 +263,7 @@ fn walk<G: LazyMccfrGame>(
                 let child = game.apply_action(state, selected)?;
                 walk(
                     game, &child, player_count, traverser, store, rng,
-                    sampled_actions, averaged_information_sets, root, own_reach, regret_deltas, visited_states,
+                    sampled_actions, averaged_information_sets, pending_average_strategy, root, own_reach, regret_deltas, visited_states,
                     average_strategy_accumulated_information_sets, average_strategy_skipped_information_sets,
                 )
             }
