@@ -9,7 +9,8 @@ use crate::betting_round::{
 use crate::cfr_traversal::CfrTraversalError;
 use crate::hand_setup::{initialize_hand, HandSetupError};
 use crate::lazy_mccfr::{exact_traversal_inclusion_probability, LazyMccfrGame, LazyMccfrNode};
-use crate::information_set::InformationSetStore;
+use crate::information_set::{BettingHistoryInterner, InformationSetStore};
+use std::sync::Mutex;
 use crate::nlhe::{
     NlheConfig, NlheLazyDealError, NlheLazyDealState, NlheDealPhase,
     PublicGameState, BettingEvent, BettingActionKind,
@@ -61,6 +62,7 @@ pub struct NlheMccfrGame<A: NlheInformationSetAbstraction> {
     big_blind_bb: f64,
     rake_fraction: f64,
     rake_cap_bb: Option<f64>,
+    history_interner: Mutex<BettingHistoryInterner>,
 }
 
 impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
@@ -92,6 +94,7 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
             big_blind_bb: config.big_blind_bb,
             rake_fraction: config.rake_fraction,
             rake_cap_bb: config.rake_cap_bb,
+            history_interner: Mutex::new(BettingHistoryInterner::default()),
         }, state))
     }
 
@@ -124,8 +127,11 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
         state: &NlheMccfrState,
     ) -> Result<crate::nlhe_mccfr::NlheDecisionView, CfrTraversalError> {
         let observation = self.observation(state)?;
-        observation.abstracted_decision_view(&state.betting, &self.abstraction)
-            .map_err(|_| CfrTraversalError::InvalidGameState)
+        let mut interner = self.history_interner.lock()
+            .map_err(|_| CfrTraversalError::InvalidGameState)?;
+        observation.abstracted_decision_view_with_interner(
+            &state.betting, &self.abstraction, &mut interner,
+        ).map_err(|_| CfrTraversalError::InvalidGameState)
     }
 
     fn showdown_terminal_utility(&self, state: &NlheMccfrState) -> Result<Vec<f64>, CfrTraversalError> {
