@@ -1192,6 +1192,73 @@ mod tests {
         }
     }
 
+    #[test]
+    fn overlapping_independent_histories_ht_matches_exact_four_outcome_expectation() {
+        let target = key(0, 251);
+        let root_info = key(0, 248);
+        let opponent_one = key(1, 249);
+        let opponent_two = key(2, 250);
+
+        // Two separate opponent information sets are sampled independently.
+        // Enumerate all four joint outcomes by selecting seeds whose first
+        // two RNG draws fall into the requested halves of [0, 1).
+        let seed_for = |first_action: usize, second_action: usize| {
+            (1..1_000_000_u64)
+                .find(|seed| {
+                    let mut rng = XorShift64::new(*seed);
+                    let first = usize::from(rng.next_f64() >= 0.5);
+                    let second = usize::from(rng.next_f64() >= 0.5);
+                    first == first_action && second == second_action
+                })
+                .expect("a seed for each joint sample outcome should exist")
+        };
+
+        let mut exact_expectation = [0.0_f64; 2];
+        for first_action in 0..2 {
+            for second_action in 0..2 {
+                let mut store = InformationSetStore::new();
+                // Uniform strategies at the root, both sampled opponent
+                // nodes, and the shared target information set.
+                for info in [root_info, opponent_one, opponent_two, target] {
+                    store.add_regret_deltas(info, &[1.0, 1.0]).unwrap();
+                }
+
+                sample_lazy_traversal(
+                    &OverlappingHistoryAverageGame,
+                    &0,
+                    3,
+                    0,
+                    &mut store,
+                    seed_for(first_action, second_action),
+                ).unwrap();
+
+                let snapshot = store.strategy_sum_snapshot();
+                let observed_hit = first_action == 0 || second_action == 0;
+                match snapshot.get(&target) {
+                    Some(values) => {
+                        assert!(observed_hit, "target cannot be visited when both histories miss");
+                        // Union inclusion probability is 1 - (1/2 * 1/2) = 3/4.
+                        // The information set is accumulated once, with
+                        // own-reach 1/2 and local action probability 1/2.
+                        assert!((values[0] - 1.0 / 3.0).abs() < 1e-12);
+                        assert!((values[1] - 1.0 / 3.0).abs() < 1e-12);
+                        for action in 0..2 {
+                            exact_expectation[action] += 0.25 * values[action];
+                        }
+                    }
+                    None => assert!(!observed_hit, "a hit history must visit the target"),
+                }
+            }
+        }
+
+        // Four equally likely joint outcomes: three contribute 1/3 and one
+        // contributes zero. The exact expectation is (3/4) * (1/3) = 1/4.
+        for (action, observed) in exact_expectation.into_iter().enumerate() {
+            assert!((observed - 0.25).abs() < 1e-12,
+                "action {action}: exact expectation {observed}, expected 0.25");
+        }
+    }
+
     struct SequentialOpponentSamplingAverageGame;
 
     impl LazyMccfrGame for SequentialOpponentSamplingAverageGame {
