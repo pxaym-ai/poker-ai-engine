@@ -860,21 +860,8 @@ mod tests {
             traverser: usize,
             store: &InformationSetStore,
         ) -> Result<Option<f64>, CfrTraversalError> {
-            let cutoff = if information_set == self.targets[0] {
-                self.targets[1]
-            } else if information_set == self.targets[1] {
-                self.targets[0]
-            } else {
-                return self.game.average_strategy_inclusion_probability_with_store(
-                    &root.0, information_set, traverser, store,
-                );
-            };
-            let oracle = ThreePlayerMultiTargetInclusionOracle {
-                game: self.game,
-                cutoff,
-            };
-            crate::lazy_mccfr::exact_traversal_inclusion_probability(
-                &oracle, &root.0, traverser, information_set, store, true,
+            self.game.average_strategy_inclusion_probability_with_store(
+                &root.0, information_set, traverser, store,
             )
         }
     }
@@ -2241,8 +2228,21 @@ mod tests {
             traverser: usize,
             store: &InformationSetStore,
         ) -> Result<Option<f64>, CfrTraversalError> {
-            self.game.average_strategy_inclusion_probability_with_store(
-                &root.0, information_set, traverser, store,
+            let cutoff = if information_set == self.targets[0] {
+                self.targets[1]
+            } else if information_set == self.targets[1] {
+                self.targets[0]
+            } else {
+                return self.game.average_strategy_inclusion_probability_with_store(
+                    &root.0, information_set, traverser, store,
+                );
+            };
+            let oracle = ThreePlayerMultiTargetInclusionOracle {
+                game: self.game,
+                cutoff,
+            };
+            crate::lazy_mccfr::exact_traversal_inclusion_probability(
+                &oracle, &root.0, traverser, information_set, store, true,
             )
         }
     }
