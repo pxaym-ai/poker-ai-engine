@@ -1342,4 +1342,125 @@ mod tests {
             .all(|sums| sums.iter().all(|value| *value == 0.0)));
     }
 
+    struct SharedOpponentBranchAverageGame;
+
+    impl LazyMccfrGame for SharedOpponentBranchAverageGame {
+        type State = u8;
+
+        fn node(&self, state: &u8) -> Result<LazyMccfrNode, CfrTraversalError> {
+            Ok(match state {
+                0 => LazyMccfrNode::Decision {
+                    player: 0,
+                    information_set: key(0, 204),
+                    action_count: 2,
+                },
+                1 | 2 => LazyMccfrNode::Decision {
+                    player: 1,
+                    information_set: key(1, 205),
+                    action_count: 2,
+                },
+                3 => LazyMccfrNode::Decision {
+                    player: 0,
+                    information_set: key(0, 206),
+                    action_count: 2,
+                },
+                5 => LazyMccfrNode::Decision {
+                    player: 0,
+                    information_set: key(0, 207),
+                    action_count: 2,
+                },
+                4 | 6 | 7 => LazyMccfrNode::Terminal { utilities: vec![0.0, 0.0] },
+                _ => return Err(CfrTraversalError::InvalidDecisionPlayer),
+            })
+        }
+
+        fn sample_chance(&self, _: &u8, _: f64) -> Result<(u8, f64), CfrTraversalError> {
+            Err(CfrTraversalError::InvalidChanceOutcomes)
+        }
+
+        fn apply_action(&self, state: &u8, action: usize) -> Result<u8, CfrTraversalError> {
+            match (*state, action) {
+                (0, 0) => Ok(1),
+                (0, 1) => Ok(2),
+                // The same opponent information set is visited on both
+                // traverser branches. Its sampled action must be reused.
+                (1, 0) => Ok(3),
+                (1, 1) => Ok(4),
+                (2, 0) => Ok(6),
+                (2, 1) => Ok(5),
+                (3 | 5, 0 | 1) => Ok(7),
+                _ => Err(CfrTraversalError::EmptyDecisionActions),
+            }
+        }
+
+        fn average_strategy_inclusion_probability(
+            &self,
+            _: &u8,
+            information_set: InformationSetKey,
+            traverser: usize,
+        ) -> Result<Option<f64>, CfrTraversalError> {
+            if traverser != 0 {
+                return Ok(None);
+            }
+            if information_set == key(0, 206) {
+                // Reached exactly when the shared opponent action is 0.
+                Ok(Some(0.75))
+            } else if information_set == key(0, 207) {
+                // Reached exactly when the shared opponent action is 1.
+                Ok(Some(0.25))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    #[test]
+    fn ht_average_matches_exact_expectation_with_reused_opponent_sample() {
+        const SAMPLES: u64 = 20_000;
+        let info_a = key(0, 206);
+        let info_b = key(0, 207);
+        let mut sums_a = vec![0.0; 2];
+        let mut sums_b = vec![0.0; 2];
+
+        for seed in 1..=SAMPLES {
+            let mut store = InformationSetStore::new();
+            // Root traverser strategy is [0.5, 0.5]; the shared opponent
+            // strategy is [0.75, 0.25].
+            store.add_regret_deltas(key(1, 205), &[3.0, 1.0]).unwrap();
+            let stats = sample_lazy_traversal(
+                &SharedOpponentBranchAverageGame,
+                &0,
+                2,
+                0,
+                &mut store,
+                seed,
+            ).unwrap();
+
+            // Root plus two opponent nodes, one selected target, and one
+            // terminal: only one opponent action is sampled and reused.
+            assert_eq!(stats.visited_states, 5);
+            let snapshot = store.strategy_sum_snapshot();
+            if let Some(values) = snapshot.get(&info_a) {
+                for action in 0..2 { sums_a[action] += values[action]; }
+            }
+            if let Some(values) = snapshot.get(&info_b) {
+                for action in 0..2 { sums_b[action] += values[action]; }
+            }
+        }
+
+        // Exact full-tree average contribution for each target is the root
+        // own-reach (0.5) times its uniform local strategy (0.5), regardless
+        // of the opponent's sampling probability. HT uses 0.5/0.75 or
+        // 0.5/0.25 when that target is observed.
+        for action in 0..2 {
+            let mean_a = sums_a[action] / SAMPLES as f64;
+            let mean_b = sums_b[action] / SAMPLES as f64;
+            assert!((mean_a - 0.25).abs() < 0.012,
+                "target A action {action}: mean {mean_a}, expected 0.25");
+            assert!((mean_b - 0.25).abs() < 0.012,
+                "target B action {action}: mean {mean_b}, expected 0.25");
+        }
+    }
+
+
 }
