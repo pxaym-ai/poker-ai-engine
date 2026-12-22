@@ -535,6 +535,7 @@ pub fn information_set_key(
         private_hand_bucket,
         public_state_bucket,
         betting_history_bucket,
+        betting_history_id: 0,
     })
 }
 
