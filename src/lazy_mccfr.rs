@@ -145,7 +145,7 @@ fn walk<G: LazyMccfrGame>(
     store: &mut InformationSetStore,
     rng: &mut XorShift64,
     sampled_actions: &mut HashMap<InformationSetKey, usize>,
-    averaged_information_sets: &mut HashSet<InformationSetKey>,
+    averaged_information_sets: &mut HashMap<InformationSetKey, f64>,
     root: &G::State,
     own_reach: f64,
     regret_deltas: &mut HashMap<InformationSetKey, Vec<f64>>,
