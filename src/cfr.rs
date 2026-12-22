@@ -77,8 +77,12 @@ impl CfrNode {
         if strategy.len() != self.action_count() {
             return Err(CfrError::ActionCountMismatch);
         }
-        if !weight.is_finite() || !(0.0..=1.0).contains(&weight) {
-            return Err(CfrError::InvalidReachProbability);
+        // Explicit accumulation weights may exceed one when used by an
+        // unbiased inverse-probability (Horvitz-Thompson) estimator.
+        // Ordinary realization probabilities are still constrained by
+        // accumulate_strategy() before reaching this lower-level method.
+        if !weight.is_finite() || weight < 0.0 {
+            return Err(CfrError::InvalidIterationWeight);
         }
         if strategy.iter().any(|value| !value.is_finite() || *value < 0.0)
             || (strategy.iter().sum::<f64>() - 1.0).abs() > 1e-9
@@ -214,6 +218,21 @@ mod tests {
         let average = node.average_strategy();
         assert!((average[0] + average[1] - 1.0).abs() < 1e-12);
         assert!(average[1] > average[0]);
+    }
+
+    #[test]
+    fn explicit_average_strategy_weights_allow_inverse_probability_corrections() {
+        let mut node = CfrNode::new(2).unwrap();
+        node.accumulate_strategy_distribution(&[0.5, 0.5], 4.0).unwrap();
+        assert_eq!(node.strategy_sum(), &[2.0, 2.0]);
+        assert_eq!(
+            node.accumulate_strategy_distribution(&[0.5, 0.5], -0.1),
+            Err(CfrError::InvalidIterationWeight)
+        );
+        assert_eq!(
+            node.accumulate_strategy_distribution(&[0.5, 0.5], f64::INFINITY),
+            Err(CfrError::InvalidIterationWeight)
+        );
     }
 
     #[test]
