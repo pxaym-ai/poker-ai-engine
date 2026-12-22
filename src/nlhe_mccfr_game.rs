@@ -940,6 +940,21 @@ mod tests {
             observation.public_state().betting_history.len() as u64
         }
         fn preflop_first_actor_information_set_is_root_only(&self) -> bool { true }
+    }
+
+    // This fixture explicitly opts into exact multiway postflop enumeration.
+    // Keep the general AllHandsSameBucket fixture conservative so unrelated
+    // multiway tests continue to verify the safe-skip behavior.
+    struct MultiwayExactBuckets;
+
+    impl NlheInformationSetAbstraction for MultiwayExactBuckets {
+        fn private_hand_bucket(&self, _observation: &NlhePlayerObservation) -> u32 { 0 }
+        fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+            (observation.public_state().pot_bb * 100.0).round() as u32
+        }
+        fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64 {
+            observation.public_state().betting_history.len() as u64
+        }
         fn postflop_multiway_information_set_union_is_exact(&self) -> bool { true }
     }
 
@@ -2067,7 +2082,7 @@ mod tests {
         let mut config = NlheConfig::six_max_default();
         config.player_count = 3;
         let (game, mut state) =
-            NlheMccfrGame::new(config, 1, &[], AllHandsSameBucket).unwrap();
+            NlheMccfrGame::new(config, 1, &[], MultiwayExactBuckets).unwrap();
 
         // Reach a genuine three-way flop. With button 1, postflop action
         // proceeds player 2 -> player 0 -> player 1.
@@ -2125,11 +2140,17 @@ mod tests {
         // The exact probability must use each sampled information set's
         // current policy, not assume uniform or multiply unrelated path
         // probabilities.
-        let mut first_regrets = vec![1.0; first_opponent.action_count()];
+        let first_other = (0..first_opponent.action_count())
+            .find(|index| *index != first_check).unwrap();
+        let mut first_regrets = vec![0.0; first_opponent.action_count()];
         first_regrets[first_check] = 3.0;
+        first_regrets[first_other] = 1.0;
         store.add_regret_deltas(first_opponent.information_set, &first_regrets).unwrap();
-        let mut second_regrets = vec![1.0; second_opponent.action_count()];
+        let second_other = (0..second_opponent.action_count())
+            .find(|index| *index != second_check).unwrap();
+        let mut second_regrets = vec![0.0; second_opponent.action_count()];
         second_regrets[second_check] = 4.0;
+        second_regrets[second_other] = 1.0;
         store.add_regret_deltas(second_opponent.information_set, &second_regrets).unwrap();
         let first_policy = store.current_strategy_if_present(first_opponent.information_set).unwrap();
         let second_policy = store.current_strategy_if_present(second_opponent.information_set).unwrap();
