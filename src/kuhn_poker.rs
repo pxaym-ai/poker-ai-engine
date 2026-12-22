@@ -26,6 +26,7 @@ fn info_key(player: u8, card: u32, history: u64) -> InformationSetKey {
         private_hand_bucket: card,
         public_state_bucket: 0,
         betting_history_bucket: history,
+    betting_history_id: 0,
     }
 }
 
