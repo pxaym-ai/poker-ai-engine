@@ -116,6 +116,31 @@ impl BettingRoundState {
         self.players.iter().filter(|player| !player.folded).count()
     }
 
+    /// Start the next street after the current betting round is complete.
+    /// Street commitments reset to zero; stacks, total contributions, folds,
+    /// all-in flags, and the accumulated pot are preserved.
+    pub fn next_street(
+        &self,
+        first_actor: usize,
+        min_bet_increment_bb: f64,
+    ) -> Result<Self, BettingRoundError> {
+        if !self.is_complete() {
+            return Err(BettingRoundError::WrongActor);
+        }
+        let mut players = self.players.clone();
+        for player in &mut players {
+            player.committed_this_street_bb = 0.0;
+        }
+        Self::new(
+            players,
+            self.button,
+            first_actor,
+            self.pot_bb,
+            0.0,
+            min_bet_increment_bb,
+        )
+    }
+
     pub fn legal_actions(&self) -> Result<Vec<PlayerAction>, BettingRoundError> {
         let actor = self.current_player.ok_or(BettingRoundError::NoActionAvailable)?;
         if !self.pending[actor] {
