@@ -557,6 +557,74 @@ mod tests {
         assert!((probability.unwrap() - 1.0 / 1326.0).abs() < 1e-12);
     }
 
+    struct OpponentMergedTargetExact;
+
+    impl NlheInformationSetAbstraction for OpponentMergedTargetExact {
+        fn private_hand_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+            if observation.player() == 0 {
+                0
+            } else {
+                let cards = observation.hole_cards();
+                (cards[0].id().min(cards[1].id()) as u32) * 52
+                    + cards[0].id().max(cards[1].id()) as u32
+            }
+        }
+        fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+            (observation.public_state().pot_bb * 100.0).round() as u32
+        }
+        fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64 {
+            observation.public_state().betting_history.len() as u64
+        }
+        fn preflop_first_actor_information_set_is_root_only(&self) -> bool { true }
+        fn preflop_private_hand_bucket_is_order_invariant(&self) -> bool { true }
+        fn preflop_heads_up_second_actor_information_set_is_unique(&self) -> bool { true }
+    }
+
+    #[test]
+    fn heads_up_second_actor_probability_includes_opponent_call_policy_and_hand_deal() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        let (game, root) = NlheMccfrGame::new(
+            config, 0, &[], OpponentMergedTargetExact,
+        ).unwrap();
+
+        let mut dealt = root.clone();
+        for draw in [0.0, 0.0, 0.0, 0.0] {
+            dealt = game.sample_chance(&dealt, draw).unwrap().0;
+        }
+        let opponent_view = game.decision_view(&dealt).unwrap();
+        let call_index = opponent_view.actions().iter()
+            .position(|action| *action == PlayerAction::Call)
+            .unwrap();
+        let mut after_call = dealt.clone();
+        after_call.betting = dealt.betting.clone();
+        opponent_view.apply_index(&mut after_call.betting, call_index).unwrap();
+        let selected = opponent_view.action(call_index).unwrap();
+        after_call.betting_history.push(BettingEvent {
+            player: 0,
+            action: BettingActionKind::Call,
+            amount_to_bb: after_call.betting.players()[0].committed_this_street_bb,
+        });
+        let target = game.decision_view(&after_call).unwrap().information_set;
+        assert_eq!(after_call.betting.current_player(), Some(1));
+
+        let mut store = InformationSetStore::new();
+        // All opponent hands share one abstract information set. Regret
+        // matching yields P(call)=3/4 and P(fold)=1/4.
+        store.add_regret_deltas(opponent_view.information_set, &[1.0, 3.0, 0.0, 0.0]).unwrap();
+        assert_eq!(store.current_strategy_if_present(opponent_view.information_set), Some(vec![0.25, 0.75, 0.0, 0.0]));
+
+        let probability = game.average_strategy_inclusion_probability_with_store(
+            &root, target, 1, &store,
+        ).unwrap().unwrap();
+        // The opponent's call reaches player 1 with probability 3/4. The
+        // target's exact two-card bucket occurs with probability 1/1326.
+        let expected = 0.75 / 1326.0;
+        assert!((probability - expected).abs() < 1e-12,
+            "observed {probability}, expected {expected}");
+        let _ = selected;
+    }
+
     struct AllHandsSameBucket;
 
     impl NlheInformationSetAbstraction for AllHandsSameBucket {
