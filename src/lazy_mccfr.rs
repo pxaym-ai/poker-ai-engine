@@ -25,8 +25,10 @@ pub enum LazyMccfrNode {
 }
 
 /// Game adapter that exposes state metadata and creates successor states on
-/// demand. Implementations should keep information-set keys consistent with
-/// perfect recall and stable action ordering.
+/// demand. Implementations must provide perfect-recall information-set keys
+/// and stable action ordering. The traversal checks own-reach consistency for
+/// repeated histories actually observed in a single pass; it cannot prove
+/// consistency for histories that were not sampled.
 pub trait LazyMccfrGame {
     type State: Clone;
 
@@ -100,6 +102,9 @@ pub fn sample_lazy_traversal<G: LazyMccfrGame>(
     // Repeated histories must agree under perfect recall; a plain set would
     // silently keep whichever history happened to be visited first.
     let mut averaged_information_sets: HashMap<InformationSetKey, f64> = HashMap::new();
+    // Stage average-policy updates so a later traversal error cannot leave
+    // partial strategy sums behind.
+    let mut pending_average_strategy: HashMap<InformationSetKey, (Vec<f64>, f64)> = HashMap::new();
     let mut regret_deltas: HashMap<InformationSetKey, Vec<f64>> = HashMap::new();
     let mut visited_states = 0;
     let mut average_strategy_accumulated_information_sets = 0;
@@ -113,6 +118,7 @@ pub fn sample_lazy_traversal<G: LazyMccfrGame>(
         &mut rng,
         &mut sampled_actions,
         &mut averaged_information_sets,
+        &mut pending_average_strategy,
         root,
         1.0,
         &mut regret_deltas,
@@ -120,6 +126,11 @@ pub fn sample_lazy_traversal<G: LazyMccfrGame>(
         &mut average_strategy_accumulated_information_sets,
         &mut average_strategy_skipped_information_sets,
     )?;
+
+    for (key, (strategy, weight)) in pending_average_strategy {
+        store.accumulate_strategy_distribution(key, &strategy, weight)
+            .map_err(CfrTraversalError::InformationSet)?;
+    }
 
     let updated_information_sets = regret_deltas.len() as u64;
     for (key, deltas) in regret_deltas {
@@ -146,6 +157,7 @@ fn walk<G: LazyMccfrGame>(
     rng: &mut XorShift64,
     sampled_actions: &mut HashMap<InformationSetKey, usize>,
     averaged_information_sets: &mut HashMap<InformationSetKey, f64>,
+    pending_average_strategy: &mut HashMap<InformationSetKey, (Vec<f64>, f64)>,
     root: &G::State,
     own_reach: f64,
     regret_deltas: &mut HashMap<InformationSetKey, Vec<f64>>,
@@ -168,7 +180,7 @@ fn walk<G: LazyMccfrGame>(
             }
             walk(
                 game, &child, player_count, traverser, store, rng,
-                sampled_actions, averaged_information_sets, root, own_reach, regret_deltas, visited_states,
+                sampled_actions, averaged_information_sets, pending_average_strategy, root, own_reach, regret_deltas, visited_states,
                 average_strategy_accumulated_information_sets, average_strategy_skipped_information_sets,
             )
         }
@@ -200,11 +212,10 @@ fn walk<G: LazyMccfrGame>(
                             {
                                 return Err(CfrTraversalError::InvalidAverageStrategyInclusionProbability);
                             }
-                            store.accumulate_strategy_distribution(
+                            pending_average_strategy.insert(
                                 information_set,
-                                &strategy,
-                                own_reach / inclusion_probability,
-                            ).map_err(CfrTraversalError::InformationSet)?;
+                                (strategy.clone(), own_reach / inclusion_probability),
+                            );
                             *average_strategy_accumulated_information_sets += 1;
                         }
                         None => {
@@ -1372,6 +1383,10 @@ mod tests {
             sample_lazy_traversal(&InconsistentOwnReachGame, &0, 2, 0, &mut store, 7),
             Err(CfrTraversalError::InconsistentOwnReachInInformationSet)
         );
+        // Failed traversals must not commit a partial average-policy update.
+        let sums = store.strategy_sum_snapshot();
+        assert!(sums.get(&key(0, 217)).map_or(true, |values|
+            values.iter().all(|value| *value == 0.0)));
     }
 
     #[test]
