@@ -806,6 +806,162 @@ mod tests {
         }
     }
 
+    struct MultiTargetOwnReachAverageGame;
+
+    impl LazyMccfrGame for MultiTargetOwnReachAverageGame {
+        type State = u8;
+
+        fn node(&self, state: &u8) -> Result<LazyMccfrNode, CfrTraversalError> {
+            Ok(match state {
+                0 => LazyMccfrNode::Decision {
+                    player: 0, information_set: key(0, 210), action_count: 2,
+                },
+                1 => LazyMccfrNode::Decision {
+                    player: 1, information_set: key(1, 211), action_count: 2,
+                },
+                2 => LazyMccfrNode::Decision {
+                    player: 1, information_set: key(1, 212), action_count: 2,
+                },
+                3 => LazyMccfrNode::Decision {
+                    player: 0, information_set: key(0, 213), action_count: 2,
+                },
+                5 => LazyMccfrNode::Decision {
+                    player: 0, information_set: key(0, 214), action_count: 2,
+                },
+                4 | 6 | 7 | 8 => LazyMccfrNode::Terminal { utilities: vec![0.0, 0.0] },
+                _ => return Err(CfrTraversalError::InvalidDecisionPlayer),
+            })
+        }
+
+        fn sample_chance(&self, _: &u8, _: f64) -> Result<(u8, f64), CfrTraversalError> {
+            Err(CfrTraversalError::InvalidChanceOutcomes)
+        }
+
+        fn apply_action(&self, state: &u8, action: usize) -> Result<u8, CfrTraversalError> {
+            match (*state, action) {
+                (0, 0) => Ok(1),
+                (0, 1) => Ok(2),
+                (1, 0) => Ok(3),
+                (1, 1) => Ok(4),
+                (2, 0) => Ok(5),
+                (2, 1) => Ok(6),
+                (3 | 5, 0) => Ok(7),
+                (3 | 5, 1) => Ok(8),
+                _ => Err(CfrTraversalError::EmptyDecisionActions),
+            }
+        }
+
+        fn average_strategy_inclusion_probability_with_store(
+            &self,
+            _: &u8,
+            information_set: InformationSetKey,
+            traverser: usize,
+            store: &InformationSetStore,
+        ) -> Result<Option<f64>, CfrTraversalError> {
+            if traverser != 0 {
+                return Ok(None);
+            }
+            let opponent_info = if information_set == key(0, 213) {
+                key(1, 211)
+            } else if information_set == key(0, 214) {
+                key(1, 212)
+            } else {
+                return Ok(None);
+            };
+            let strategy = store.current_strategy_if_present(opponent_info)
+                .ok_or(CfrTraversalError::InvalidAverageStrategyInclusionProbability)?;
+            Ok(Some(strategy[0]))
+        }
+    }
+
+    #[test]
+    fn multiple_lazy_average_information_sets_match_full_tree_own_reach_oracle() {
+        let iterations = 30_000_u64;
+        let root = key(0, 210);
+        let opponent_a = key(1, 211);
+        let opponent_b = key(1, 212);
+        let target_a = key(0, 213);
+        let target_b = key(0, 214);
+
+        let full_tree = CfrGameNode::Decision {
+            player: 0,
+            information_set: root,
+            actions: vec![
+                CfrGameNode::Decision {
+                    player: 1,
+                    information_set: opponent_a,
+                    actions: vec![
+                        CfrGameNode::Decision {
+                            player: 0,
+                            information_set: target_a,
+                            actions: vec![
+                                CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+                                CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+                            ],
+                        },
+                        CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+                    ],
+                },
+                CfrGameNode::Decision {
+                    player: 1,
+                    information_set: opponent_b,
+                    actions: vec![
+                        CfrGameNode::Decision {
+                            player: 0,
+                            information_set: target_b,
+                            actions: vec![
+                                CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+                                CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+                            ],
+                        },
+                        CfrGameNode::Terminal { utilities: vec![0.0, 0.0] },
+                    ],
+                },
+            ],
+        };
+
+        let seed_policies = |store: &mut InformationSetStore| {
+            // Traverser own reach differs across the two target information sets.
+            store.add_regret_deltas(root, &[3.0, 1.0]).unwrap();
+            // Each target has a distinct opponent inclusion probability.
+            store.add_regret_deltas(opponent_a, &[1.0, 3.0]).unwrap();
+            store.add_regret_deltas(opponent_b, &[3.0, 2.0]).unwrap();
+        };
+
+        let mut full_store = InformationSetStore::new();
+        seed_policies(&mut full_store);
+        accumulate_full_average(&full_tree, 2, &mut full_store).unwrap();
+        let exact = full_store.strategy_sum_snapshot();
+
+        let mut lazy_store = InformationSetStore::new();
+        seed_policies(&mut lazy_store);
+        for seed in 1..=iterations {
+            sample_lazy_traversal(
+                &MultiTargetOwnReachAverageGame,
+                &0,
+                2,
+                0,
+                &mut lazy_store,
+                seed,
+            ).unwrap();
+        }
+
+        let observed = lazy_store.strategy_sum_snapshot();
+        for target in [target_a, target_b] {
+            let expected = exact.get(&target).expect("full-tree target missing")
+                .iter().map(|value| value * iterations as f64).collect::<Vec<_>>();
+            let actual = observed.get(&target).expect("lazy target missing");
+            for action in 0..2 {
+                let tolerance = expected[action].abs().max(1.0) * 0.03;
+                assert!(
+                    (actual[action] - expected[action]).abs() < tolerance,
+                    "target {:?}, action {action}: lazy {}, full-tree expectation {}, tolerance {}",
+                    target, actual[action], expected[action], tolerance,
+                );
+            }
+        }
+    }
+
     #[test]
     fn lazy_average_strategy_skips_when_inclusion_probability_is_unknown() {
         let mut store = InformationSetStore::new();
