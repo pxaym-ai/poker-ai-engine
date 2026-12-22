@@ -1436,9 +1436,10 @@ mod tests {
                 seed,
             ).unwrap();
 
-            // Root plus two opponent nodes, one selected target, and one
-            // terminal: only one opponent action is sampled and reused.
-            assert_eq!(stats.visited_states, 5);
+            // Root plus two opponent nodes, one selected target, its two
+            // traverser-action terminals, and the other branch terminal.
+            // The opponent action is sampled once and reused on both branches.
+            assert_eq!(stats.visited_states, 7);
             let snapshot = store.strategy_sum_snapshot();
             if let Some(values) = snapshot.get(&info_a) {
                 for action in 0..2 { sums_a[action] += values[action]; }
