@@ -127,10 +127,18 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
         state: &NlheMccfrState,
     ) -> Result<crate::nlhe_mccfr::NlheDecisionView, CfrTraversalError> {
         let observation = self.observation(state)?;
+        self.observation_decision_view(&observation, &state.betting)
+    }
+
+    fn observation_decision_view(
+        &self,
+        observation: &NlhePlayerObservation,
+        betting: &BettingRoundState,
+    ) -> Result<crate::nlhe_mccfr::NlheDecisionView, CfrTraversalError> {
         let mut interner = self.history_interner.lock()
             .map_err(|_| CfrTraversalError::InvalidGameState)?;
         observation.abstracted_decision_view_with_interner(
-            &state.betting, &self.abstraction, &mut interner,
+            betting, &self.abstraction, &mut interner,
         ).map_err(|_| CfrTraversalError::InvalidGameState)
     }
 
@@ -398,10 +406,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                     traverser_hand,
                     public,
                 ).map_err(|_| CfrTraversalError::InvalidGameState)?;
-                let target_view = observation.abstracted_decision_view(
-                    &next.betting,
-                    &self.abstraction,
-                ).map_err(|_| CfrTraversalError::InvalidGameState)?;
+                let target_view = self.observation_decision_view(&observation, &next.betting)?;
                 if target_view.information_set == information_set {
                     inclusion_probability += action_probability;
                 }
@@ -454,10 +459,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                         [available[opponent_first], available[opponent_second]],
                         opponent_public.clone(),
                     ).map_err(|_| CfrTraversalError::InvalidGameState)?;
-                    let opponent_view = opponent_observation.abstracted_decision_view(
-                        &root.betting,
-                        &self.abstraction,
-                    ).map_err(|_| CfrTraversalError::InvalidGameState)?;
+                    let opponent_view = self.observation_decision_view(&opponent_observation, &root.betting)?;
                     let opponent_strategy = store.current_strategy_or_uniform(
                         opponent_view.information_set,
                         opponent_view.action_count(),
@@ -522,10 +524,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                                     traverser_hand,
                                     public,
                                 ).map_err(|_| CfrTraversalError::InvalidGameState)?;
-                                let target_view = observation.abstracted_decision_view(
-                                    &betting,
-                                    &self.abstraction,
-                                ).map_err(|_| CfrTraversalError::InvalidGameState)?;
+                                let target_view = self.observation_decision_view(&observation, &betting)?;
                                 if target_view.information_set == information_set {
                                     inclusion_probability += assignment_probability
                                         * action_probability;
@@ -610,10 +609,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                     [available[first], available[second]],
                     public.clone(),
                 ).map_err(|_| CfrTraversalError::InvalidGameState)?;
-                let view = observation.abstracted_decision_view(
-                    &root.betting,
-                    &self.abstraction,
-                ).map_err(|_| CfrTraversalError::InvalidGameState)?;
+                let view = self.observation_decision_view(&observation, &root.betting)?;
                 if view.information_set == information_set {
                     matching_pairs += 1;
                 }
