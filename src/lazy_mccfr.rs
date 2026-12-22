@@ -515,6 +515,28 @@ mod tests {
     }
 
     #[test]
+    fn store_aware_opponent_policy_ht_matches_exact_expected_average() {
+        let info = key(0, 902);
+        let iterations = 20_000_u64;
+        let mut store = InformationSetStore::new();
+        // The opponent reaches the target branch with probability 1/4.
+        store.add_regret_deltas(key(1, 901), &[1.0, 3.0]).unwrap();
+
+        for seed in 1..=iterations {
+            sample_lazy_traversal(
+                &StoreAwareInclusionGame, &0, 2, 0, &mut store, seed,
+            ).unwrap();
+        }
+
+        let observed = store.strategy_sum_snapshot()[&info].clone();
+        let expected = iterations as f64 * 0.5;
+        for value in observed {
+            assert!((value - expected).abs() / expected < 0.04,
+                "observed {value}, expected {expected}");
+        }
+    }
+
+    #[test]
     fn lazy_average_strategy_uses_inverse_inclusion_probability() {
         let info = key(0, 200);
         let iterations = 20_000_u64;
