@@ -55,6 +55,15 @@ impl NlhePlayerObservation {
 
     pub fn player(&self) -> usize { self.player }
     pub fn hole_cards(&self) -> [Card; 2] { self.hole_cards }
+
+    /// Return an exact, order-invariant bucket for this unordered two-card hand.
+    ///
+    /// The 1,326 possible Hold'em starting hands map bijectively to 0..1325.
+    /// This is an exact identity bucket, not a strength abstraction.
+    pub fn exact_private_hand_bucket(&self) -> u32 {
+        exact_private_hand_bucket(self.hole_cards)
+            .expect("validated observations cannot contain duplicate hole cards")
+    }
     pub fn street(&self) -> Street { self.public.street }
     pub fn board(&self) -> &[Card] { &self.public.board }
     pub fn public_state(&self) -> &PublicGameState { &self.public }
@@ -209,6 +218,25 @@ impl NlhePlayerObservation {
     }
 }
 
+/// Map an unordered pair of distinct cards to its exact Hold'em combo index.
+///
+/// Card IDs must be in 0..52. The result is invariant to card order and unique
+/// for all 52-choose-2 combinations.
+pub fn exact_private_hand_bucket(hole_cards: [Card; 2]) -> Option<u32> {
+    let first = hole_cards[0].id() as u32;
+    let second = hole_cards[1].id() as u32;
+    if first >= 52 || second >= 52 || first == second {
+        return None;
+    }
+    let (low, high) = if first < second {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    let pairs_before_low = low * (2 * 52 - low - 1) / 2;
+    Some(pairs_before_low + high - low - 1)
+}
+
 /// Information-set abstraction contract. Each bucket is computed from the
 /// acting player's observation only; implementations do not receive a deal,
 /// deck, opponent cards, or future board cards.
@@ -341,6 +369,47 @@ mod tests {
         assert!(view.actions().contains(&PlayerAction::Fold));
         assert!(view.actions().contains(&PlayerAction::Call));
         assert!(view.action_count() > 0);
+    }
+
+    #[test]
+    fn exact_private_hand_bucket_is_order_invariant_and_distinguishes_all_combos() {
+        let first = [card(Rank::Ace, Suit::Spades), card(Rank::King, Suit::Spades)];
+        let reversed = [first[1], first[0]];
+        assert_eq!(exact_private_hand_bucket(first), exact_private_hand_bucket(reversed));
+
+        let different_second = [first[0], card(Rank::Queen, Suit::Spades)];
+        assert_ne!(exact_private_hand_bucket(first), exact_private_hand_bucket(different_second));
+
+        let mut buckets = std::collections::HashSet::new();
+        let ranks = [
+            Rank::Two, Rank::Three, Rank::Four, Rank::Five, Rank::Six, Rank::Seven,
+            Rank::Eight, Rank::Nine, Rank::Ten, Rank::Jack, Rank::Queen, Rank::King,
+            Rank::Ace,
+        ];
+        let suits = [Suit::Clubs, Suit::Diamonds, Suit::Hearts, Suit::Spades];
+        let deck: Vec<Card> = ranks.iter().flat_map(|rank| {
+            suits.iter().map(move |suit| card(*rank, *suit))
+        }).collect();
+        for low in 0..deck.len() {
+            for high in (low + 1)..deck.len() {
+                let bucket = exact_private_hand_bucket([deck[low], deck[high]]).unwrap();
+                assert!(bucket < 1326);
+                assert!(buckets.insert(bucket), "duplicate exact combo bucket {bucket}");
+            }
+        }
+        assert_eq!(buckets.len(), 1326);
+    }
+
+    #[test]
+    fn observation_exact_private_bucket_uses_both_hole_cards() {
+        let first = [card(Rank::Ace, Suit::Spades), card(Rank::King, Suit::Spades)];
+        let second = [card(Rank::Ace, Suit::Spades), card(Rank::Queen, Suit::Spades)];
+        let first_observation = NlhePlayerObservation::new(0, first, public_state()).unwrap();
+        let second_observation = NlhePlayerObservation::new(0, second, public_state()).unwrap();
+        assert_ne!(
+            first_observation.exact_private_hand_bucket(),
+            second_observation.exact_private_hand_bucket(),
+        );
     }
 
     #[test]
