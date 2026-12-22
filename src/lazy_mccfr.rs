@@ -367,10 +367,11 @@ mod tests {
         assert_eq!(solver.iteration(), 1);
         assert_eq!(stats.sampled_utilities.len(), 2);
         assert!(stats.visited_states > 0);
-        assert!(solver.store().strategy_sum(key(0, 1), 2).unwrap()
-            .iter().sum::<f64>() > 0.0);
-        assert!(solver.store().strategy_sum(key(1, 2), 2).unwrap()
-            .iter().sum::<f64>() > 0.0);
+        let averages = solver.store().average_strategy_snapshot();
+        assert!(averages.contains_key(&key(0, 1)));
+        assert!(averages.contains_key(&key(1, 2)));
+        assert!(averages[&key(0, 1)].iter().sum::<f64>() > 0.0);
+        assert!(averages[&key(1, 2)].iter().sum::<f64>() > 0.0);
     }
 
     struct ChanceDecisionGame;
