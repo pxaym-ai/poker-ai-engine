@@ -5,7 +5,7 @@
 //! visits them. Traverser actions are all expanded; chance and opponent actions
 //! are sampled.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::cfr_traversal::CfrTraversalError;
 use crate::information_set::{InformationSetKey, InformationSetStore};
@@ -57,8 +57,9 @@ pub struct LazyTraversalStats {
 }
 
 /// Run one external-sampling traversal for a single traverser. This is the
-/// traverser pass. Average strategy is accumulated at visited traverser
-/// information sets using the traverser's own realization reach.
+/// traverser pass. Average-strategy accumulation is deliberately excluded:
+/// sampling external paths makes a visited-only update biased for information
+/// sets that are not reached on every sampled traversal.
 pub fn sample_lazy_traversal<G: LazyMccfrGame>(
     game: &G,
     root: &G::State,
@@ -76,7 +77,6 @@ pub fn sample_lazy_traversal<G: LazyMccfrGame>(
 
     let mut rng = XorShift64::new(seed);
     let mut sampled_actions = HashMap::new();
-    let mut averaged_information_sets = HashSet::new();
     let mut regret_deltas: HashMap<InformationSetKey, Vec<f64>> = HashMap::new();
     let mut visited_states = 0;
     let utility = walk(
@@ -87,8 +87,6 @@ pub fn sample_lazy_traversal<G: LazyMccfrGame>(
         store,
         &mut rng,
         &mut sampled_actions,
-        &mut averaged_information_sets,
-        1.0,
         &mut regret_deltas,
         &mut visited_states,
     )?;
@@ -115,8 +113,6 @@ fn walk<G: LazyMccfrGame>(
     store: &mut InformationSetStore,
     rng: &mut XorShift64,
     sampled_actions: &mut HashMap<InformationSetKey, usize>,
-    averaged_information_sets: &mut HashSet<InformationSetKey>,
-    own_reach: f64,
     regret_deltas: &mut HashMap<InformationSetKey, Vec<f64>>,
     visited_states: &mut u64,
 ) -> Result<Vec<f64>, CfrTraversalError> {
@@ -135,7 +131,7 @@ fn walk<G: LazyMccfrGame>(
             }
             walk(
                 game, &child, player_count, traverser, store, rng,
-                sampled_actions, averaged_information_sets, own_reach, regret_deltas, visited_states,
+                sampled_actions, regret_deltas, visited_states,
             )
         }
         LazyMccfrNode::Decision { player, information_set, action_count } => {
@@ -152,20 +148,12 @@ fn walk<G: LazyMccfrGame>(
             let strategy = store.current_strategy(information_set, action_count)
                 .map_err(CfrTraversalError::InformationSet)?;
             if player == traverser {
-                // Record each traverser information set once per sampled pass.
-                // The sampled chance/opponent path chooses one history; the
-                // own-reach weight follows only this player's prior actions.
-                if averaged_information_sets.insert(information_set) {
-                    store.accumulate_strategy_distribution(information_set, &strategy, own_reach)
-                        .map_err(CfrTraversalError::InformationSet)?;
-                }
                 let mut action_values = Vec::with_capacity(action_count);
                 for action in 0..action_count {
                     let child = game.apply_action(state, action)?;
                     action_values.push(walk(
                         game, &child, player_count, traverser, store, rng,
-                        sampled_actions, averaged_information_sets,
-                        own_reach * strategy[action], regret_deltas, visited_states,
+                        sampled_actions, regret_deltas, visited_states,
                     )?);
                 }
 
@@ -197,7 +185,7 @@ fn walk<G: LazyMccfrGame>(
                 let child = game.apply_action(state, selected)?;
                 walk(
                     game, &child, player_count, traverser, store, rng,
-                    sampled_actions, averaged_information_sets, own_reach, regret_deltas, visited_states,
+                    sampled_actions, regret_deltas, visited_states,
                 )
             }
         }
@@ -472,70 +460,5 @@ mod tests {
     }
 
 
-    #[test]
-    fn lazy_average_strategy_matches_exact_cfr_across_sampled_chance_histories() {
-        let info = key(0, 90);
-        let mut exact = InformationSetStore::new();
-        exact.accumulate_strategy_distribution(info, &[0.5, 0.5], 1.0).unwrap();
-        let expected = exact.strategy_sum_snapshot()[&info].clone();
-
-        // Both chance outcomes reach the same information set. Sampling one
-        // outcome per pass must preserve the exact one-contribution average.
-        for seed in 1..=20_000 {
-            let mut sampled = InformationSetStore::new();
-            sample_lazy_traversal(&ChanceDecisionGame, &0, 2, 0, &mut sampled, seed).unwrap();
-            let actual = sampled.strategy_sum_snapshot()[&info].clone();
-            assert_eq!(actual, expected, "seed {seed}");
-        }
-    }
-
-    #[test]
-    fn lazy_average_strategy_weights_only_traverser_own_reach() {
-        struct OwnReachGame;
-        impl LazyMccfrGame for OwnReachGame {
-            type State = u8;
-
-            fn node(&self, state: &u8) -> Result<LazyMccfrNode, CfrTraversalError> {
-                Ok(match state {
-                    0 => LazyMccfrNode::Decision { player: 0, information_set: key(0, 100), action_count: 2 },
-                    1 => LazyMccfrNode::Decision { player: 0, information_set: key(0, 101), action_count: 2 },
-                    2 => LazyMccfrNode::Decision { player: 0, information_set: key(0, 102), action_count: 2 },
-                    3..=6 => LazyMccfrNode::Terminal { utilities: vec![0.0, 0.0] },
-                    _ => return Err(CfrTraversalError::InvalidDecisionPlayer),
-                })
-            }
-
-            fn sample_chance(&self, _: &u8, _: f64) -> Result<(u8, f64), CfrTraversalError> {
-                Err(CfrTraversalError::InvalidChanceOutcomes)
-            }
-
-            fn apply_action(&self, state: &u8, action: usize) -> Result<u8, CfrTraversalError> {
-                match (*state, action) {
-                    (0, 0) => Ok(1),
-                    (0, 1) => Ok(2),
-                    (1, 0) => Ok(3),
-                    (1, 1) => Ok(4),
-                    (2, 0) => Ok(5),
-                    (2, 1) => Ok(6),
-                    _ => Err(CfrTraversalError::EmptyDecisionActions),
-                }
-            }
-        }
-
-        let mut sampled = InformationSetStore::new();
-        sample_lazy_traversal(&OwnReachGame, &0, 2, 0, &mut sampled, 77).unwrap();
-        let sums = sampled.strategy_sum_snapshot();
-        assert_eq!(sums[&key(0, 100)], vec![0.5, 0.5]);
-        assert_eq!(sums[&key(0, 101)], vec![0.25, 0.25]);
-        assert_eq!(sums[&key(0, 102)], vec![0.25, 0.25]);
-
-        // These are the exact full-tree CFR realization weights: root reach
-        // is one, and each child information set has own reach one half.
-        let mut exact = InformationSetStore::new();
-        exact.accumulate_strategy_distribution(key(0, 100), &[0.5, 0.5], 1.0).unwrap();
-        exact.accumulate_strategy_distribution(key(0, 101), &[0.5, 0.5], 0.5).unwrap();
-        exact.accumulate_strategy_distribution(key(0, 102), &[0.5, 0.5], 0.5).unwrap();
-        assert_eq!(sums, exact.strategy_sum_snapshot());
-    }
 
 }
