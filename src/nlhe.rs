@@ -204,8 +204,6 @@ impl NlheDeck {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NlheDealPhase {
     HoleCards,
@@ -320,6 +318,7 @@ impl NlheLazyDealState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BetSizingAbstraction {
     /// Pot fractions used to create representative bet/raise sizes.
     pub pot_fractions: &'static [f64],
