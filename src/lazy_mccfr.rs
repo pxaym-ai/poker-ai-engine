@@ -5,7 +5,7 @@
 //! visits them. Traverser actions are all expanded; chance and opponent actions
 //! are sampled.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::cfr_traversal::CfrTraversalError;
 use crate::information_set::{InformationSetKey, InformationSetStore};
@@ -1304,6 +1304,74 @@ mod tests {
                 "action {action}: observed {value}, expected {expected}"
             );
         }
+    }
+
+    #[test]
+    fn lazy_average_strategy_rejects_observed_perfect_recall_own_reach_mismatch() {
+        struct InconsistentOwnReachGame;
+
+        impl LazyMccfrGame for InconsistentOwnReachGame {
+            type State = u8;
+
+            fn node(&self, state: &u8) -> Result<LazyMccfrNode, CfrTraversalError> {
+                Ok(match state {
+                    0 => LazyMccfrNode::Decision {
+                        player: 0,
+                        information_set: key(0, 219),
+                        action_count: 2,
+                    },
+                    1 | 2 => LazyMccfrNode::Decision {
+                        player: 1,
+                        information_set: key(1, 218),
+                        action_count: 2,
+                    },
+                    3 | 4 => LazyMccfrNode::Decision {
+                        player: 0,
+                        information_set: key(0, 217),
+                        action_count: 2,
+                    },
+                    _ => LazyMccfrNode::Terminal { utilities: vec![0.0, 0.0] },
+                })
+            }
+
+            fn sample_chance(&self, _: &u8, _: f64) -> Result<(u8, f64), CfrTraversalError> {
+                Err(CfrTraversalError::InvalidChanceOutcomes)
+            }
+
+            fn apply_action(&self, state: &u8, action: usize) -> Result<u8, CfrTraversalError> {
+                match (*state, action) {
+                    (0, 0) => Ok(1),
+                    (0, 1) => Ok(2),
+                    (1 | 2, 0) => Ok(if *state == 1 { 3 } else { 4 }),
+                    (1 | 2, 1) => Ok(5),
+                    (3 | 4, 0 | 1) => Ok(6),
+                    _ => Err(CfrTraversalError::EmptyDecisionActions),
+                }
+            }
+
+            fn average_strategy_inclusion_probability(
+                &self,
+                _: &u8,
+                information_set: InformationSetKey,
+                traverser: usize,
+            ) -> Result<Option<f64>, CfrTraversalError> {
+                if traverser == 0 && information_set == key(0, 217) {
+                    Ok(Some(0.5))
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+
+        let mut store = InformationSetStore::new();
+        // Root own-reach differs across the two histories (0.75 vs 0.25).
+        // The shared opponent sample makes both histories appear together.
+        store.add_regret_deltas(key(0, 219), &[3.0, 1.0]).unwrap();
+        store.add_regret_deltas(key(1, 218), &[1.0, 1.0]).unwrap();
+        assert_eq!(
+            sample_lazy_traversal(&InconsistentOwnReachGame, &0, 2, 0, &mut store, 7),
+            Err(CfrTraversalError::InconsistentOwnReachInInformationSet)
+        );
     }
 
     #[test]
