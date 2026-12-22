@@ -2118,8 +2118,22 @@ mod tests {
             .position(|action| *action == PlayerAction::Check).unwrap();
         let after_first_check = game.apply_action(&traversal_root, first_check).unwrap();
         let second_opponent = game.decision_view(&after_first_check).unwrap();
-        let expected = (1.0 / first_opponent.action_count() as f64)
-            * (1.0 / second_opponent.action_count() as f64);
+        let second_check = second_opponent.actions().iter()
+            .position(|action| *action == PlayerAction::Check).unwrap();
+
+        // Give both opponents distinct, non-uniform regret-matched policies.
+        // The exact probability must use each sampled information set's
+        // current policy, not assume uniform or multiply unrelated path
+        // probabilities.
+        let mut first_regrets = vec![1.0; first_opponent.action_count()];
+        first_regrets[first_check] = 3.0;
+        store.add_regret_deltas(first_opponent.information_set, &first_regrets).unwrap();
+        let mut second_regrets = vec![1.0; second_opponent.action_count()];
+        second_regrets[second_check] = 4.0;
+        store.add_regret_deltas(second_opponent.information_set, &second_regrets).unwrap();
+        let first_policy = store.current_strategy_if_present(first_opponent.information_set).unwrap();
+        let second_policy = store.current_strategy_if_present(second_opponent.information_set).unwrap();
+        let expected = first_policy[first_check] * second_policy[second_check];
 
         let actual = game.average_strategy_inclusion_probability_with_store(
             &traversal_root, target.information_set, 1, &store,
