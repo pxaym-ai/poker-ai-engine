@@ -96,7 +96,10 @@ pub fn sample_lazy_traversal<G: LazyMccfrGame>(
 
     let mut rng = XorShift64::new(seed);
     let mut sampled_actions = HashMap::new();
-    let mut averaged_information_sets = HashSet::new();
+    // Store the first observed own-reach for each traverser information set.
+    // Repeated histories must agree under perfect recall; a plain set would
+    // silently keep whichever history happened to be visited first.
+    let mut averaged_information_sets: HashMap<InformationSetKey, f64> = HashMap::new();
     let mut regret_deltas: HashMap<InformationSetKey, Vec<f64>> = HashMap::new();
     let mut visited_states = 0;
     let mut average_strategy_accumulated_information_sets = 0;
@@ -183,25 +186,30 @@ fn walk<G: LazyMccfrGame>(
             let strategy = store.current_strategy(information_set, action_count)
                 .map_err(CfrTraversalError::InformationSet)?;
             if player == traverser {
-                if averaged_information_sets.insert(information_set) {
+                if let Some(previous_own_reach) = averaged_information_sets.get(&information_set) {
+                    if (previous_own_reach - own_reach).abs() > 1e-9 {
+                        return Err(CfrTraversalError::InconsistentOwnReachInInformationSet);
+                    }
+                } else {
+                    averaged_information_sets.insert(information_set, own_reach);
                     match game.average_strategy_inclusion_probability(root, information_set, traverser)? {
-                    Some(inclusion_probability) => {
-                        if !inclusion_probability.is_finite()
-                            || inclusion_probability <= 0.0
-                            || inclusion_probability > 1.0
-                        {
-                            return Err(CfrTraversalError::InvalidAverageStrategyInclusionProbability);
+                        Some(inclusion_probability) => {
+                            if !inclusion_probability.is_finite()
+                                || inclusion_probability <= 0.0
+                                || inclusion_probability > 1.0
+                            {
+                                return Err(CfrTraversalError::InvalidAverageStrategyInclusionProbability);
+                            }
+                            store.accumulate_strategy_distribution(
+                                information_set,
+                                &strategy,
+                                own_reach / inclusion_probability,
+                            ).map_err(CfrTraversalError::InformationSet)?;
+                            *average_strategy_accumulated_information_sets += 1;
                         }
-                        store.accumulate_strategy_distribution(
-                            information_set,
-                            &strategy,
-                            own_reach / inclusion_probability,
-                        ).map_err(CfrTraversalError::InformationSet)?;
-                        *average_strategy_accumulated_information_sets += 1;
-                    }
-                    None => {
-                        *average_strategy_skipped_information_sets += 1;
-                    }
+                        None => {
+                            *average_strategy_skipped_information_sets += 1;
+                        }
                     }
                 }
 
