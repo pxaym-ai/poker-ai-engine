@@ -863,6 +863,13 @@ mod tests {
             exact_total[0] - baseline[0],
             exact_total[1] - baseline[1],
         ];
+        // With the target's initial uniform strategy, the two action-regret
+        // increments must sum to zero. Requiring non-zero components prevents
+        // this estimator test from passing vacuously on a degenerate game.
+        assert!(exact[0].abs() > 1e-6 && exact[1].abs() > 1e-6,
+            "player {traverser} test game must produce non-zero regret deltas: {exact:?}");
+        assert!((exact[0] + exact[1]).abs() < 1e-10,
+            "player {traverser} regret deltas must be zero-sum under uniform strategy: {exact:?}");
 
         const SAMPLES: usize = 30_000;
         let mut estimated = [0.0_f64; 2];
