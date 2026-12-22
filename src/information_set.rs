@@ -106,20 +106,37 @@ impl InformationSetStore {
             .collect()
     }
 
-    /// Return an average strategy only when this information set has actually
-    /// received average-strategy weight. Unlike `average_strategy`, this does
-    /// not silently substitute the current regret-matched strategy.
+    /// Checked average-strategy read. Missing accumulation is Ok(None);
+    /// corrupted or overflowing accumulators are returned as errors.
+    pub fn try_average_strategy_if_accumulated(
+        &self,
+        key: InformationSetKey,
+    ) -> Result<Option<Vec<f64>>, InformationSetError> {
+        let Some(node) = self.nodes.get(&key) else { return Ok(None); };
+        Ok(node.try_average_strategy()?)
+    }
+
+    /// Compatibility accessor. New decision code should use the checked
+    /// method above so invalid accumulation cannot masquerade as no samples.
     pub fn average_strategy_if_accumulated(
         &self,
         key: InformationSetKey,
     ) -> Option<Vec<f64>> {
-        let node = self.nodes.get(&key)?;
-        let total_weight: f64 = node.strategy_sum().iter().sum();
-        if total_weight > 0.0 && total_weight.is_finite() {
-            Some(node.average_strategy())
-        } else {
-            None
+        self.try_average_strategy_if_accumulated(key).ok().flatten()
+    }
+
+    /// Snapshot only information sets with genuine average-strategy weight.
+    /// Unlike average_strategy_snapshot, this never substitutes regret matching.
+    pub fn accumulated_average_strategy_snapshot(
+        &self,
+    ) -> Result<HashMap<InformationSetKey, Vec<f64>>, InformationSetError> {
+        let mut snapshot = HashMap::new();
+        for (key, node) in &self.nodes {
+            if let Some(strategy) = node.try_average_strategy()? {
+                snapshot.insert(*key, strategy);
+            }
         }
+        Ok(snapshot)
     }
 
     /// Snapshot cumulative counterfactual regret values for diagnostics and
@@ -387,4 +404,17 @@ mod tests {
         let strategy = store.current_strategy(key(5), 2).unwrap();
         assert_eq!(strategy, vec![1.0, 0.0]);
     }
+    #[test]
+    fn checked_average_strategy_snapshot_excludes_unaccumulated_nodes() {
+        let mut store = InformationSetStore::new();
+        let untouched = key(51);
+        let accumulated = key(52);
+        store.ensure_node(untouched, 2).unwrap();
+        store.accumulate_strategy_distribution(accumulated, &[0.2, 0.8], 3.0).unwrap();
+        let snapshot = store.accumulated_average_strategy_snapshot().unwrap();
+        assert!(!snapshot.contains_key(&untouched));
+        assert_eq!(snapshot.get(&accumulated), Some(&vec![0.2, 0.8]));
+        assert_eq!(store.try_average_strategy_if_accumulated(untouched), Ok(None));
+    }
+
 }
