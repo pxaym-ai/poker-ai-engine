@@ -70,9 +70,9 @@ pub struct LazyTraversalStats {
 }
 
 /// Run one external-sampling traversal for a single traverser. This is the
-/// traverser pass. Average-strategy accumulation is deliberately excluded:
-/// sampling external paths makes a visited-only update biased for information
-/// sets that are not reached on every sampled traversal.
+/// traverser pass. Average-strategy accumulation is enabled only when the game
+/// adapter supplies the exact inclusion probability for the information set;
+/// the inverse-probability correction is a Horvitz-Thompson estimator.
 pub fn sample_lazy_traversal<G: LazyMccfrGame>(
     game: &G,
     root: &G::State,
@@ -341,6 +341,75 @@ mod tests {
             public_state_bucket: 0,
             betting_history_bucket: 0,
         }
+    }
+
+    struct ChanceAverageGame;
+
+    impl LazyMccfrGame for ChanceAverageGame {
+        type State = u8;
+
+        fn node(&self, state: &u8) -> Result<LazyMccfrNode, CfrTraversalError> {
+            Ok(match state {
+                0 => LazyMccfrNode::Chance,
+                1 => LazyMccfrNode::Decision {
+                    player: 0,
+                    information_set: key(0, 200),
+                    action_count: 2,
+                },
+                2 | 3 => LazyMccfrNode::Terminal { utilities: vec![0.0, 0.0] },
+                _ => return Err(CfrTraversalError::InvalidDecisionPlayer),
+            })
+        }
+
+        fn sample_chance(&self, _: &u8, draw: f64) -> Result<(u8, f64), CfrTraversalError> {
+            if draw < 0.25 { Ok((1, 0.25)) } else { Ok((2, 0.75)) }
+        }
+
+        fn apply_action(&self, _: &u8, _: usize) -> Result<u8, CfrTraversalError> {
+            Ok(3)
+        }
+
+        fn average_strategy_inclusion_probability(
+            &self,
+            _: &u8,
+            information_set: InformationSetKey,
+            traverser: usize,
+        ) -> Result<Option<f64>, CfrTraversalError> {
+            if traverser == 0 && information_set == key(0, 200) {
+                Ok(Some(0.25))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    #[test]
+    fn lazy_average_strategy_uses_inverse_inclusion_probability() {
+        let info = key(0, 200);
+        let iterations = 20_000_u64;
+        let mut sampled = InformationSetStore::new();
+        for seed in 1..=iterations {
+            sample_lazy_traversal(&ChanceAverageGame, &0, 2, 0, &mut sampled, seed).unwrap();
+        }
+
+        let observed = sampled.strategy_sum_snapshot()[&info].clone();
+        let expected = iterations as f64 * 0.5;
+        // Horvitz-Thompson correction: a 25% inclusion event contributes
+        // four times the ordinary own-reach weight when it is observed.
+        for value in observed {
+            assert!((value - expected).abs() / expected < 0.04,
+                "observed {value}, expected {expected}");
+        }
+    }
+
+    #[test]
+    fn lazy_average_strategy_skips_when_inclusion_probability_is_unknown() {
+        let mut store = InformationSetStore::new();
+        for seed in 1..=100 {
+            sample_lazy_traversal(&TinyLazyGame { transitions: Cell::new(0) }, &0, 2, 0, &mut store, seed).unwrap();
+        }
+        assert!(store.strategy_sum_snapshot().values()
+            .all(|sums| sums.iter().all(|value| *value == 0.0)));
     }
 
     #[test]
