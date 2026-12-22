@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 use crate::cfr::{CfrError, CfrNode};
 use crate::street::Street;
@@ -19,6 +20,39 @@ pub struct InformationSetKey {
     pub private_hand_bucket: u32,
     pub public_state_bucket: u32,
     pub betting_history_bucket: u64,
+    /// Collision-free process-local identity for the complete ordered public betting history.
+    pub betting_history_id: u64,
+}
+
+/// One public betting event encoded without lossy amount rounding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BettingHistoryEventKey {
+    pub player: u8,
+    pub action: u8,
+    pub amount_to_bb_bits: u64,
+}
+
+#[derive(Default)]
+struct BettingHistoryInterner {
+    ids: HashMap<Vec<BettingHistoryEventKey>, u64>,
+    next_id: u64,
+}
+
+static BETTING_HISTORY_INTERNER: OnceLock<Mutex<BettingHistoryInterner>> = OnceLock::new();
+
+/// Intern complete histories using equality-checked vectors, not a hash as identity.
+/// HashMap hash collisions are resolved by full vector equality; assigned IDs are unique.
+pub fn intern_betting_history(history: Vec<BettingHistoryEventKey>) -> u64 {
+    let interner = BETTING_HISTORY_INTERNER.get_or_init(|| Mutex::new(BettingHistoryInterner::default()));
+    let mut interner = interner.lock().expect("betting history interner poisoned");
+    if let Some(id) = interner.ids.get(&history) {
+        return *id;
+    }
+    let id = interner.next_id;
+    interner.next_id = interner.next_id.checked_add(1)
+        .expect("betting history interner exhausted its u64 identity space");
+    interner.ids.insert(history, id);
+    id
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,7 +271,32 @@ mod tests {
             private_hand_bucket,
             public_state_bucket: 17,
             betting_history_bucket: 42,
+            betting_history_id: 0,
         }
+    }
+
+    #[test]
+    fn complete_history_interning_preserves_distinct_sequences_and_own_actions() {
+        let check = BettingHistoryEventKey { player: 0, action: 2, amount_to_bb_bits: 1.0_f64.to_bits() };
+        let call = BettingHistoryEventKey { player: 0, action: 3, amount_to_bb_bits: 1.0_f64.to_bits() };
+        let other_player = BettingHistoryEventKey { player: 1, action: 2, amount_to_bb_bits: 1.0_f64.to_bits() };
+        let check_id = intern_betting_history(vec![check]);
+        assert_eq!(check_id, intern_betting_history(vec![check]));
+        assert_ne!(check_id, intern_betting_history(vec![call]));
+        assert_ne!(check_id, intern_betting_history(vec![other_player]));
+        assert_ne!(check_id, intern_betting_history(vec![check, call]));
+    }
+
+    #[test]
+    fn history_identity_keeps_store_nodes_separate() {
+        let mut store = InformationSetStore::new();
+        let mut first = key(5);
+        first.betting_history_id = intern_betting_history(vec![BettingHistoryEventKey { player: 0, action: 2, amount_to_bb_bits: 0.0_f64.to_bits() }]);
+        let mut second = first;
+        second.betting_history_id = intern_betting_history(vec![BettingHistoryEventKey { player: 0, action: 3, amount_to_bb_bits: 0.0_f64.to_bits() }]);
+        store.ensure_node(first, 2).unwrap();
+        store.ensure_node(second, 2).unwrap();
+        assert_eq!(store.len(), 2);
     }
 
     #[test]
