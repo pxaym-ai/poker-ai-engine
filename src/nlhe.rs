@@ -140,6 +140,72 @@ pub fn deal_holdem(player_count: usize, seed: u64) -> Result<HoldemDeal, DealErr
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NlheDeckError { DuplicateKnownCard, InvalidDraw, DeckExhausted }
+
+/// Compact deck mask used by lazy chance transitions. Draws one card at a
+/// time and never materializes combinations of hole cards or board runouts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NlheDeck {
+    unavailable: [bool; 52],
+    remaining: u8,
+}
+
+impl NlheDeck {
+    pub fn new(known_cards: &[Card]) -> Result<Self, NlheDeckError> {
+        let mut deck = Self { unavailable: [false; 52], remaining: 52 };
+        for card in known_cards {
+            let id = card.id() as usize;
+            if deck.unavailable[id] { return Err(NlheDeckError::DuplicateKnownCard); }
+            deck.unavailable[id] = true;
+            deck.remaining -= 1;
+        }
+        Ok(deck)
+    }
+
+    pub fn remaining_count(&self) -> usize { self.remaining as usize }
+
+    pub fn is_available(&self, card: Card) -> bool {
+        !self.unavailable[card.id() as usize]
+    }
+
+    /// draw must be uniform on [0,1). Returns the selected card and its
+    /// exact conditional probability before removal.
+    pub fn draw_uniform(&mut self, draw: f64) -> Result<(Card, f64), NlheDeckError> {
+        if !draw.is_finite() || !(0.0..1.0).contains(&draw) {
+            return Err(NlheDeckError::InvalidDraw);
+        }
+        if self.remaining == 0 { return Err(NlheDeckError::DeckExhausted); }
+        let target = (draw * self.remaining as f64) as usize;
+        let mut ordinal = 0usize;
+        for id in 0..52 {
+            if self.unavailable[id] { continue; }
+            if ordinal == target {
+                let probability = 1.0 / self.remaining as f64;
+                self.unavailable[id] = true;
+                self.remaining -= 1;
+                let rank = match id / 4 {
+                    0 => crate::card::Rank::Two, 1 => crate::card::Rank::Three,
+                    2 => crate::card::Rank::Four, 3 => crate::card::Rank::Five,
+                    4 => crate::card::Rank::Six, 5 => crate::card::Rank::Seven,
+                    6 => crate::card::Rank::Eight, 7 => crate::card::Rank::Nine,
+                    8 => crate::card::Rank::Ten, 9 => crate::card::Rank::Jack,
+                    10 => crate::card::Rank::Queen, 11 => crate::card::Rank::King,
+                    _ => crate::card::Rank::Ace,
+                };
+                let suit = match id % 4 {
+                    0 => crate::card::Suit::Clubs, 1 => crate::card::Suit::Diamonds,
+                    2 => crate::card::Suit::Hearts, _ => crate::card::Suit::Spades,
+                };
+                return Ok((Card::new(rank, suit), probability));
+            }
+            ordinal += 1;
+        }
+        Err(NlheDeckError::DeckExhausted)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BetSizingAbstraction {
     /// Pot fractions used to create representative bet/raise sizes.
@@ -339,6 +405,45 @@ impl XorShift64 {
 mod tests {
     use super::*;
     use crate::card::{Rank, Suit};
+
+
+    #[test]
+    fn lazy_deck_excludes_known_cards_and_draws_without_replacement() {
+        let known = [Card::new(Rank::Ace, Suit::Spades), Card::new(Rank::King, Suit::Hearts)];
+        let mut deck = NlheDeck::new(&known).unwrap();
+        assert_eq!(deck.remaining_count(), 50);
+        let mut drawn = Vec::new();
+        for draw in [0.0, 0.1, 0.25, 0.5, 0.75, 0.999_999] {
+            let (card, probability) = deck.draw_uniform(draw).unwrap();
+            assert!(!known.contains(&card));
+            assert!(!drawn.contains(&card));
+            assert!((probability - 1.0 / (50 - drawn.len()) as f64).abs() < 1e-12);
+            assert!(!deck.is_available(card));
+            drawn.push(card);
+        }
+        assert_eq!(deck.remaining_count(), 44);
+    }
+
+    #[test]
+    fn lazy_deck_rejects_duplicate_known_cards_and_invalid_draws() {
+        let ace = Card::new(Rank::Ace, Suit::Spades);
+        assert_eq!(NlheDeck::new(&[ace, ace]), Err(NlheDeckError::DuplicateKnownCard));
+        let mut deck = NlheDeck::new(&[]).unwrap();
+        assert_eq!(deck.draw_uniform(-0.1), Err(NlheDeckError::InvalidDraw));
+        assert_eq!(deck.draw_uniform(1.0), Err(NlheDeckError::InvalidDraw));
+        assert_eq!(deck.draw_uniform(f64::NAN), Err(NlheDeckError::InvalidDraw));
+    }
+
+    #[test]
+    fn lazy_deck_tracks_exact_conditional_probability_and_exhaustion() {
+        let mut deck = NlheDeck::new(&[]).unwrap();
+        for remaining in (1..=52).rev() {
+            let (_, probability) = deck.draw_uniform(0.5).unwrap();
+            assert!((probability - 1.0 / remaining as f64).abs() < 1e-12);
+            assert_eq!(deck.remaining_count(), remaining - 1);
+        }
+        assert_eq!(deck.draw_uniform(0.5), Err(NlheDeckError::DeckExhausted));
+    }
 
     #[test]
     fn default_configuration_matches_initial_six_max_parameters() {
