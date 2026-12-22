@@ -758,7 +758,29 @@ mod tests {
             (observation.public_state().pot_bb * 100.0).round() as u32
         }
         fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64 {
-            observation.public_state().betting_history.len() as u64
+            // Preserve the complete public action sequence in this test
+            // abstraction. A history length alone can merge distinct
+            // perfect-recall nodes that happen to have equal pot sizes.
+            let mut hash = 1_469_598_103_934_665_603_u64;
+            for event in &observation.public_state().betting_history {
+                let action = match event.action {
+                    BettingActionKind::Fold => 1_u64,
+                    BettingActionKind::Check => 2,
+                    BettingActionKind::Call => 3,
+                    BettingActionKind::Bet => 4,
+                    BettingActionKind::Raise => 5,
+                    BettingActionKind::AllIn => 6,
+                };
+                for value in [
+                    event.player as u64,
+                    action,
+                    (event.amount_to_bb * 1_000.0).round() as i64 as u64,
+                ] {
+                    hash ^= value;
+                    hash = hash.wrapping_mul(1_099_511_628_211);
+                }
+            }
+            hash
         }
         fn postflop_heads_up_multi_action_information_set_union_is_exact(&self) -> bool {
             true
