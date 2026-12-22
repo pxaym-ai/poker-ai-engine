@@ -1961,6 +1961,11 @@ mod tests {
             None,
             "multiway postflop inclusion must remain unknown until an exact estimator is proven",
         );
+        // Force the sampled first opponent action to check so the target
+        // traverser decision is reached deterministically in this test.
+        let mut opponent_policy = vec![0.0; first_postflop.action_count()];
+        opponent_policy[check] = 1.0;
+        store.add_regret_deltas(first_postflop.information_set, &opponent_policy).unwrap();
 
         let stats = sample_lazy_traversal(
             &TruncatedPostflopTraversal { game: &game },
