@@ -459,6 +459,19 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
         information_set: crate::information_set::InformationSetKey,
         traverser: usize,
     ) -> Result<Option<f64>, CfrTraversalError> {
+        // A traversal rooted at an already-dealt decision state reaches
+        // that exact root information set with probability one. This covers
+        // postflop street-root traversals without guessing the probability
+        // of reaching later postflop information sets from earlier streets.
+        if root.betting.current_player() == Some(traverser)
+            && root.deal.phase() != NlheDealPhase::HoleCards
+        {
+            let root_view = self.decision_view(root)?;
+            if root_view.information_set == information_set {
+                return Ok(Some(1.0));
+            }
+        }
+
         if !self.abstraction.preflop_first_actor_information_set_is_root_only()
             || information_set.player as usize != traverser
             || information_set.street != Street::Preflop
@@ -1073,6 +1086,101 @@ mod tests {
         assert!((strategy_sum[0] - 0.5).abs() < 1e-12);
         assert!((strategy_sum[1] - 0.5).abs() < 1e-12);
         assert!((strategy_sum.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+    }
+
+
+    #[test]
+    fn lazy_mccfr_accumulates_root_average_strategy_on_flop_turn_and_river() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        let (game, mut state) =
+            NlheMccfrGame::new(config, 0, &[], AllHandsSameBucket).unwrap();
+
+        // Complete the real preflop round: button/small blind calls and the
+        // big blind checks. Then deal the actual flop.
+        for draw in [0.0, 0.0, 0.0, 0.0] {
+            state = game.sample_chance(&state, draw).unwrap().0;
+        }
+        let preflop = game.decision_view(&state).unwrap();
+        let call = preflop.actions().iter()
+            .position(|action| *action == PlayerAction::Call).unwrap();
+        state = game.apply_action(&state, call).unwrap();
+        let big_blind = game.decision_view(&state).unwrap();
+        let check = big_blind.actions().iter()
+            .position(|action| *action == PlayerAction::Check).unwrap();
+        state = game.apply_action(&state, check).unwrap();
+        for draw in [0.0, 0.0, 0.0, 0.0] {
+            state = game.sample_chance(&state, draw).unwrap().0;
+        }
+        assert_eq!(state.deal.board().len(), 3);
+
+        let mut store = InformationSetStore::new();
+        let flop_key = game.decision_view(&state).unwrap().information_set;
+        assert_eq!(
+            game.average_strategy_inclusion_probability(&state, flop_key, 1).unwrap(),
+            Some(1.0),
+        );
+        let flop_stats = sample_lazy_traversal(
+            &game, &state, 2, 1, &mut store, 0xF10F,
+        ).unwrap();
+        assert!(flop_stats.average_strategy_accumulated_information_sets >= 1);
+        assert!(store.strategy_sum_snapshot().contains_key(&flop_key));
+
+        // Follow a deterministic check/check line through turn and river.
+        // The traversal roots on each street are also exact-probability
+        // information sets and must each add one average-policy sample.
+        let check_both = |game: &NlheMccfrGame<AllHandsSameBucket>,
+                          state: &mut NlheMccfrState| {
+            for _ in 0..2 {
+                let view = game.decision_view(state).unwrap();
+                let index = view.actions().iter()
+                    .position(|action| *action == PlayerAction::Check).unwrap();
+                *state = game.apply_action(state, index).unwrap();
+            }
+        };
+        check_both(&game, &mut state);
+        for draw in [0.0, 0.0] {
+            state = game.sample_chance(&state, draw).unwrap().0;
+        }
+        assert_eq!(state.deal.board().len(), 4);
+
+        let turn_key = game.decision_view(&state).unwrap().information_set;
+        assert_eq!(
+            game.average_strategy_inclusion_probability(&state, turn_key, 1).unwrap(),
+            Some(1.0),
+        );
+        let turn_stats = sample_lazy_traversal(
+            &game, &state, 2, 1, &mut store, 0x7A2A,
+        ).unwrap();
+        assert!(turn_stats.average_strategy_accumulated_information_sets >= 1);
+        assert!(store.strategy_sum_snapshot().contains_key(&turn_key));
+
+        check_both(&game, &mut state);
+        for draw in [0.0, 0.0] {
+            state = game.sample_chance(&state, draw).unwrap().0;
+        }
+        assert_eq!(state.deal.board().len(), 5);
+
+        let river_key = game.decision_view(&state).unwrap().information_set;
+        assert_eq!(
+            game.average_strategy_inclusion_probability(&state, river_key, 1).unwrap(),
+            Some(1.0),
+        );
+        let river_stats = sample_lazy_traversal(
+            &game, &state, 2, 1, &mut store, 0xA17E,
+        ).unwrap();
+        assert!(river_stats.average_strategy_accumulated_information_sets >= 1);
+        assert!(store.strategy_sum_snapshot().contains_key(&river_key));
+
+        check_both(&game, &mut state);
+        match game.node(&state).unwrap() {
+            LazyMccfrNode::Terminal { utilities } => {
+                assert_eq!(utilities.len(), 2);
+                assert!(utilities.iter().all(|value| value.is_finite()));
+                assert!((utilities.iter().sum::<f64>()).abs() < 1e-9);
+            }
+            other => panic!("expected real river showdown terminal, got {:?}", other),
+        }
     }
 
 }
