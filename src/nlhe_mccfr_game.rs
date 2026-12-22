@@ -2142,7 +2142,7 @@ mod tests {
         // keeps the exact enumeration finite while testing a genuinely
         // non-uniform real-NLHE joint event.
         let first_bet = first_opponent.actions().iter()
-            .position(|action| *action == PlayerAction::Bet)
+            .position(|action| matches!(action, PlayerAction::BetTo(_)))
             .expect("first opponent has a bet action");
         let mut first_policy = vec![0.0; first_opponent.action_count()];
         first_policy[first_check] = 1.0;
