@@ -369,6 +369,8 @@ pub struct NlhePolicyAction {
 pub enum NlhePolicyError {
     ActionCountMismatch,
     InvalidAverageStrategy,
+    InvalidSample,
+    EmptyPolicy,
 }
 
 /// Map an actually accumulated average strategy onto the exact legal actions
@@ -395,6 +397,44 @@ pub fn average_policy_for_decision(
     Ok(Some(view.actions.iter().copied().zip(probabilities)
         .map(|(action, probability)| NlhePolicyAction { action, probability })
         .collect()))
+}
+
+/// Select one concrete action from a validated mixed policy.
+///
+/// The sample must be supplied by the caller's runtime RNG and lie in [0, 1).
+/// Keeping randomness outside the solver makes the policy semantics explicit:
+/// MCCFR traversal sampling is not reused as the player's action randomizer.
+pub fn select_policy_action(
+    policy: &[NlhePolicyAction],
+    sample: f64,
+) -> Result<PlayerAction, NlhePolicyError> {
+    if policy.is_empty() {
+        return Err(NlhePolicyError::EmptyPolicy);
+    }
+    if !sample.is_finite() || !(0.0..1.0).contains(&sample) {
+        return Err(NlhePolicyError::InvalidSample);
+    }
+    let total: f64 = policy.iter().map(|item| item.probability).sum();
+    if policy.iter().any(|item| {
+        !item.probability.is_finite() || !(0.0..=1.0).contains(&item.probability)
+    }) || !total.is_finite() || (total - 1.0).abs() > 1e-9 {
+        return Err(NlhePolicyError::InvalidAverageStrategy);
+    }
+
+    let mut cumulative = 0.0;
+    let mut last_positive = None;
+    for item in policy {
+        if item.probability > 0.0 {
+            last_positive = Some(item.action);
+        }
+        cumulative += item.probability;
+        if sample < cumulative {
+            return Ok(item.action);
+        }
+    }
+    // Floating-point summation can leave the final cumulative value a few
+    // ulps below one; the normalized policy's last positive action is safe.
+    last_positive.ok_or(NlhePolicyError::InvalidAverageStrategy)
 }
 
 impl NlheDecisionView {
@@ -703,6 +743,39 @@ mod tests {
         assert_eq!(
             average_policy_for_decision(&view, &store),
             Err(NlhePolicyError::ActionCountMismatch),
+        );
+    }
+
+    #[test]
+    fn policy_action_selection_respects_mixed_strategy_intervals() {
+        let policy = [
+            NlhePolicyAction { action: PlayerAction::Fold, probability: 0.25 },
+            NlhePolicyAction { action: PlayerAction::Call, probability: 0.75 },
+        ];
+        assert_eq!(select_policy_action(&policy, 0.0), Ok(PlayerAction::Fold));
+        assert_eq!(select_policy_action(&policy, 0.249_999), Ok(PlayerAction::Fold));
+        assert_eq!(select_policy_action(&policy, 0.25), Ok(PlayerAction::Call));
+        assert_eq!(select_policy_action(&policy, 0.999_999), Ok(PlayerAction::Call));
+    }
+
+    #[test]
+    fn policy_action_selection_rejects_invalid_random_samples_and_policies() {
+        let policy = [
+            NlhePolicyAction { action: PlayerAction::Fold, probability: 0.5 },
+            NlhePolicyAction { action: PlayerAction::Call, probability: 0.5 },
+        ];
+        assert_eq!(select_policy_action(&policy, -0.01), Err(NlhePolicyError::InvalidSample));
+        assert_eq!(select_policy_action(&policy, 1.0), Err(NlhePolicyError::InvalidSample));
+        assert_eq!(select_policy_action(&policy, f64::NAN), Err(NlhePolicyError::InvalidSample));
+        assert_eq!(select_policy_action(&[], 0.5), Err(NlhePolicyError::EmptyPolicy));
+
+        let invalid = [NlhePolicyAction {
+            action: PlayerAction::Fold,
+            probability: 0.8,
+        }];
+        assert_eq!(
+            select_policy_action(&invalid, 0.5),
+            Err(NlhePolicyError::InvalidAverageStrategy),
         );
     }
 
