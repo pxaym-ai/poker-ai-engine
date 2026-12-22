@@ -758,9 +758,10 @@ mod tests {
             (observation.public_state().pot_bb * 100.0).round() as u32
         }
         fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64 {
-            // Preserve the complete public action sequence in this test
-            // abstraction. A history length alone can merge distinct
-            // perfect-recall nodes that happen to have equal pot sizes.
+            // Test-only fingerprint of the public action sequence. A history
+            // length alone can merge distinct perfect-recall nodes with equal
+            // pot sizes. This 64-bit hash can theoretically collide, so this
+            // fixture is not a production proof of exact key identity.
             let mut hash = 1_469_598_103_934_665_603_u64;
             for event in &observation.public_state().betting_history {
                 let action = match event.action {
