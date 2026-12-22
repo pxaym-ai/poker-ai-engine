@@ -1295,6 +1295,20 @@ mod tests {
         let targets = [key(0, 242), key(0, 243)];
         let game = CorrelatedHitGame { expansions: Cell::new(0) };
 
+        // Exact enumeration must preserve the shared opponent action across
+        // the two traverser sibling branches. Each target is hit iff that
+        // single shared sample selects action 0, so both union probabilities
+        // are exactly 1/2 (not independent events).
+        let mut oracle_store = InformationSetStore::new();
+        oracle_store.add_regret_deltas(opponent, &[1.0, 1.0]).unwrap();
+        for target in targets {
+            let probability = exact_traversal_inclusion_probability(
+                &game, &0, 0, target, &oracle_store, false,
+            ).unwrap().unwrap();
+            assert!((probability - 0.5).abs() < 1e-12,
+                "shared-sample target inclusion probability {probability}, expected 0.5");
+        }
+
         // The opponent information set is sampled once and its action is
         // reused on both traverser branches. Enumerate one seed for each
         // possible action rather than estimating the expectation by Monte
