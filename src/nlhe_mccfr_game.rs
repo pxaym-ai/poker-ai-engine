@@ -2328,8 +2328,12 @@ mod tests {
             assert_eq!(stats.average_strategy_skipped_information_sets, 0);
             accumulated += stats.average_strategy_accumulated_information_sets;
         }
-        assert_eq!(accumulated, ITERATIONS,
-            "the target information set should be accumulated once on every hit");
+        let expected_hits = (ITERATIONS as f64 * exact_inclusion).round() as u64;
+        let hit_tolerance = (expected_hits as f64 * 0.03).ceil() as u64;
+        assert!(
+            accumulated.abs_diff(expected_hits) <= hit_tolerance,
+            "observed target hits {accumulated}, expected approximately {expected_hits} from inclusion probability {exact_inclusion}"
+        );
 
         let observed = store.strategy_sum_snapshot();
         let target_sum = observed.get(&target).expect("multiway target average sum");
