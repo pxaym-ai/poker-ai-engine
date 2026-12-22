@@ -471,4 +471,71 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn lazy_average_strategy_matches_exact_cfr_across_sampled_chance_histories() {
+        let info = key(0, 90);
+        let mut exact = InformationSetStore::new();
+        exact.accumulate_strategy_distribution(info, &[0.5, 0.5], 1.0).unwrap();
+        let expected = exact.strategy_sum_snapshot()[&info].clone();
+
+        // Both chance outcomes reach the same information set. Sampling one
+        // outcome per pass must preserve the exact one-contribution average.
+        for seed in 1..=20_000 {
+            let mut sampled = InformationSetStore::new();
+            sample_lazy_traversal(&ChanceDecisionGame, &0, 2, 0, &mut sampled, seed).unwrap();
+            let actual = sampled.strategy_sum_snapshot()[&info].clone();
+            assert_eq!(actual, expected, "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn lazy_average_strategy_weights_only_traverser_own_reach() {
+        struct OwnReachGame;
+        impl LazyMccfrGame for OwnReachGame {
+            type State = u8;
+
+            fn node(&self, state: &u8) -> Result<LazyMccfrNode, CfrTraversalError> {
+                Ok(match state {
+                    0 => LazyMccfrNode::Decision { player: 0, information_set: key(0, 100), action_count: 2 },
+                    1 => LazyMccfrNode::Decision { player: 0, information_set: key(0, 101), action_count: 2 },
+                    2 => LazyMccfrNode::Decision { player: 0, information_set: key(0, 102), action_count: 2 },
+                    3..=6 => LazyMccfrNode::Terminal { utilities: vec![0.0, 0.0] },
+                    _ => return Err(CfrTraversalError::InvalidDecisionPlayer),
+                })
+            }
+
+            fn sample_chance(&self, _: &u8, _: f64) -> Result<(u8, f64), CfrTraversalError> {
+                Err(CfrTraversalError::InvalidChanceOutcomes)
+            }
+
+            fn apply_action(&self, state: &u8, action: usize) -> Result<u8, CfrTraversalError> {
+                match (*state, action) {
+                    (0, 0) => Ok(1),
+                    (0, 1) => Ok(2),
+                    (1, 0) => Ok(3),
+                    (1, 1) => Ok(4),
+                    (2, 0) => Ok(5),
+                    (2, 1) => Ok(6),
+                    _ => Err(CfrTraversalError::EmptyDecisionActions),
+                }
+            }
+        }
+
+        let mut sampled = InformationSetStore::new();
+        sample_lazy_traversal(&OwnReachGame, &0, 2, 0, &mut sampled, 77).unwrap();
+        let sums = sampled.strategy_sum_snapshot();
+        assert_eq!(sums[&key(0, 100)], vec![0.5, 0.5]);
+        assert_eq!(sums[&key(0, 101)], vec![0.25, 0.25]);
+        assert_eq!(sums[&key(0, 102)], vec![0.25, 0.25]);
+
+        // These are the exact full-tree CFR realization weights: root reach
+        // is one, and each child information set has own reach one half.
+        let mut exact = InformationSetStore::new();
+        exact.accumulate_strategy_distribution(key(0, 100), &[0.5, 0.5], 1.0).unwrap();
+        exact.accumulate_strategy_distribution(key(0, 101), &[0.5, 0.5], 0.5).unwrap();
+        exact.accumulate_strategy_distribution(key(0, 102), &[0.5, 0.5], 0.5).unwrap();
+        assert_eq!(sums, exact.strategy_sum_snapshot());
+    }
+
 }
