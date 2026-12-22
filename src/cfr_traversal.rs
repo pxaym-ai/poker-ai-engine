@@ -20,6 +20,7 @@ pub enum CfrTraversalError {
     InvalidTraverser,
     InvalidTerminalUtilities,
     InvalidChanceOutcomes,
+    InvalidAverageStrategyInclusionProbability,
     InvalidDecisionPlayer,
     EmptyDecisionActions,
     InformationSetPlayerMismatch,
