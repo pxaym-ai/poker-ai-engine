@@ -213,7 +213,10 @@ fn enumerate_postflop_inclusion_outcomes<A: NlheInformationSetAbstraction>(
 
     match game.node(state)? {
         LazyMccfrNode::Terminal { .. } => Ok(Some(outcomes)),
-        LazyMccfrNode::Chance => Ok(None),
+        // A completed betting round advances the board to a later street; a
+        // target key includes its street, so this branch cannot hit a target
+        // on the root street. No future-street decisions are enumerated here.
+        LazyMccfrNode::Chance => Ok(Some(outcomes)),
         LazyMccfrNode::Decision { player, information_set, action_count } => {
             if action_count == 0 {
                 return Err(CfrTraversalError::EmptyDecisionActions);
@@ -891,6 +894,21 @@ mod tests {
         fn postflop_heads_up_second_actor_information_set_is_unique(&self) -> bool { true }
     }
 
+    struct MultiActionExactBuckets;
+
+    impl NlheInformationSetAbstraction for MultiActionExactBuckets {
+        fn private_hand_bucket(&self, _observation: &NlhePlayerObservation) -> u32 { 0 }
+        fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+            (observation.public_state().pot_bb * 100.0).round() as u32
+        }
+        fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64 {
+            observation.public_state().betting_history.len() as u64
+        }
+        fn postflop_heads_up_multi_action_information_set_union_is_exact(&self) -> bool {
+            true
+        }
+    }
+
     /// Keep this test focused on the preflop estimator: after the traverser's
     /// target decision, replace descendants with zero-utility terminals.
     struct TruncatedHeadsUpTraversal<'a> {
@@ -1557,6 +1575,66 @@ mod tests {
             assert!((mean_weight - 1.0).abs() < 0.05,
                 "{target_street:?} mean HT weight {mean_weight}, expected 1.0");
         }
+    }
+
+    #[test]
+    fn heads_up_postflop_enumerator_matches_exact_multi_action_traversal() {
+        const SAMPLES: u64 = 8_000;
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        // A short stack limits the postflop action tree to check/all-in and
+        // makes this exact enumeration oracle small and fully deterministic.
+        config.starting_stack_bb = 2.0;
+        let (game, mut root) =
+            NlheMccfrGame::new(config, 0, &[], MultiActionExactBuckets).unwrap();
+
+        for draw in [0.0, 0.0, 0.0, 0.0] {
+            root = game.sample_chance(&root, draw).unwrap().0;
+        }
+        let preflop = game.decision_view(&root).unwrap();
+        let call = preflop.actions().iter()
+            .position(|action| *action == PlayerAction::Call).unwrap();
+        root = game.apply_action(&root, call).unwrap();
+        let big_blind = game.decision_view(&root).unwrap();
+        let check = big_blind.actions().iter()
+            .position(|action| *action == PlayerAction::Check).unwrap();
+        root = game.apply_action(&root, check).unwrap();
+        for draw in [0.0, 0.0, 0.0, 0.0] {
+            root = game.sample_chance(&root, draw).unwrap().0;
+        }
+        assert_eq!(root.deal.board().len(), 3);
+        assert_eq!(root.betting.current_player(), Some(1));
+
+        let opponent_view = game.decision_view(&root).unwrap();
+        let check_index = opponent_view.actions().iter()
+            .position(|action| *action == PlayerAction::Check).unwrap();
+        let mut regrets = vec![0.0; opponent_view.action_count()];
+        regrets[check_index] = 1.0;
+        let other = (0..regrets.len()).find(|index| *index != check_index).unwrap();
+        regrets[other] = 3.0;
+        let mut store = InformationSetStore::new();
+        store.add_regret_deltas(opponent_view.information_set, &regrets).unwrap();
+
+        let after_check = game.apply_action(&root, check_index).unwrap();
+        let target = game.decision_view(&after_check).unwrap().information_set;
+        let exact = game.average_strategy_inclusion_probability_with_store(
+            &root, target, 0, &store,
+        ).unwrap().unwrap();
+        assert!((exact - 0.25).abs() < 1e-12,
+            "enumerated inclusion probability {exact}, expected 0.25");
+
+        let traversal = TruncatedPostflopTraversal { game: &game };
+        for seed in 1..=SAMPLES {
+            let stats = sample_lazy_traversal(
+                &traversal, &(root.clone(), false), 2, 0, &mut store, seed,
+            ).unwrap();
+            assert_eq!(stats.average_strategy_skipped_information_sets, 0);
+        }
+        let sums = store.strategy_sum_snapshot();
+        let target_sum = sums.get(&target).expect("target average strategy should exist");
+        let mean_weight = target_sum.iter().sum::<f64>() / SAMPLES as f64;
+        assert!((mean_weight - 1.0).abs() < 0.06,
+            "mean HT weight {mean_weight}, expected 1.0");
     }
 
     #[test]
