@@ -168,6 +168,36 @@ impl NlheDeck {
         !self.unavailable[card.id() as usize]
     }
 
+    pub(crate) fn available_cards(&self) -> Vec<Card> {
+        (0..52)
+            .filter(|id| !self.unavailable[*id])
+            .map(|id| {
+                let rank = match id / 4 {
+                    0 => crate::card::Rank::Two,
+                    1 => crate::card::Rank::Three,
+                    2 => crate::card::Rank::Four,
+                    3 => crate::card::Rank::Five,
+                    4 => crate::card::Rank::Six,
+                    5 => crate::card::Rank::Seven,
+                    6 => crate::card::Rank::Eight,
+                    7 => crate::card::Rank::Nine,
+                    8 => crate::card::Rank::Ten,
+                    9 => crate::card::Rank::Jack,
+                    10 => crate::card::Rank::Queen,
+                    11 => crate::card::Rank::King,
+                    _ => crate::card::Rank::Ace,
+                };
+                let suit = match id % 4 {
+                    0 => crate::card::Suit::Clubs,
+                    1 => crate::card::Suit::Diamonds,
+                    2 => crate::card::Suit::Hearts,
+                    _ => crate::card::Suit::Spades,
+                };
+                Card::new(rank, suit)
+            })
+            .collect()
+    }
+
     /// draw must be uniform on [0,1). Returns the selected card and its
     /// exact conditional probability before removal.
     pub fn draw_uniform(&mut self, draw: f64) -> Result<(Card, f64), NlheDeckError> {
@@ -262,6 +292,19 @@ impl NlheLazyDealState {
     pub fn board(&self) -> &[Card] { &self.board }
     pub fn burn_cards(&self) -> &[Card] { &self.burn_cards }
     pub fn remaining_cards(&self) -> usize { self.deck.remaining_count() }
+
+    pub(crate) fn is_initial(&self) -> bool {
+        self.phase == NlheDealPhase::HoleCards
+            && self.hole_round == 0
+            && self.hole_player == 0
+            && self.board.is_empty()
+            && self.burn_cards.is_empty()
+            && self.hole_cards.iter().all(|cards| cards.iter().all(|card| card.is_none()))
+    }
+
+    pub(crate) fn available_cards(&self) -> Vec<Card> {
+        self.deck.available_cards()
+    }
 
     /// Returns only the requested player's private cards, and only after both
     /// cards have been dealt to that player.
