@@ -105,6 +105,15 @@ impl InformationSetStore {
         Ok(())
     }
 
+    /// Read a regret-matched policy without creating or mutating a node.
+    /// Returns None when the information set has not yet been initialized.
+    pub fn current_strategy_if_present(
+        &self,
+        key: InformationSetKey,
+    ) -> Option<Vec<f64>> {
+        self.nodes.get(&key).map(|node| node.current_strategy())
+    }
+
     pub fn current_strategy(
         &mut self,
         key: InformationSetKey,
