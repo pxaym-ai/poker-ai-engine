@@ -16,7 +16,7 @@ use crate::mccfr::XorShift64;
 #[derive(Debug, Clone, PartialEq)]
 pub enum LazyMccfrNode {
     Terminal { utilities: Vec<f64> },
-    Chance { outcome_count: usize },
+    Chance,
     Decision {
         player: usize,
         information_set: InformationSetKey,
@@ -123,12 +123,7 @@ fn walk<G: LazyMccfrGame>(
             }
             Ok(utilities)
         }
-        LazyMccfrNode::Chance { outcome_count } => {
-            // outcome_count is retained as a cheap validity signal for now;
-            // the adapter samples directly and need not enumerate outcomes.
-            if outcome_count == 0 {
-                return Err(CfrTraversalError::InvalidChanceOutcomes);
-            }
+        LazyMccfrNode::Chance => {
             let (child, probability) = game.sample_chance(state, rng.next_f64())?;
             if !probability.is_finite() || probability <= 0.0 || probability > 1.0 {
                 return Err(CfrTraversalError::InvalidChanceOutcomes);
@@ -329,10 +324,10 @@ mod tests {
         impl LazyMccfrGame for InvalidChance {
             type State = ();
             fn node(&self, _: &()) -> Result<LazyMccfrNode, CfrTraversalError> {
-                Ok(LazyMccfrNode::Chance { outcome_count: 2 })
+                Ok(LazyMccfrNode::Chance)
             }
             fn sample_chance(&self, _: &(), _: f64) -> Result<((), f64), CfrTraversalError> {
-                Ok(((), 0.4))
+                Ok(((), 0.0))
             }
             fn apply_action(&self, _: &(), _: usize) -> Result<(), CfrTraversalError> {
                 Err(CfrTraversalError::EmptyDecisionActions)
@@ -370,7 +365,7 @@ mod tests {
 
         fn node(&self, state: &u8) -> Result<LazyMccfrNode, CfrTraversalError> {
             Ok(match state {
-                0 => LazyMccfrNode::Chance { outcome_count: 2 },
+                0 => LazyMccfrNode::Chance,
                 1 | 2 => LazyMccfrNode::Decision {
                     player: 0,
                     information_set: key(0, 90),
