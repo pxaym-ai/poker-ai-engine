@@ -205,6 +205,121 @@ impl NlheDeck {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NlheDealPhase {
+    HoleCards,
+    BurnFlop,
+    Flop,
+    BurnTurn,
+    Turn,
+    BurnRiver,
+    River,
+    Complete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NlheLazyDealError {
+    InvalidPlayerCount,
+    Deck(NlheDeckError),
+    AlreadyComplete,
+}
+
+impl From<NlheDeckError> for NlheLazyDealError {
+    fn from(error: NlheDeckError) -> Self { Self::Deck(error) }
+}
+
+/// One-card-at-a-time Hold'em deal state. Hole cards remain indexed by player;
+/// only board cards are public. Burn cards are tracked separately and never
+/// enter the public board.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NlheLazyDealState {
+    deck: NlheDeck,
+    hole_cards: Vec<[Option<Card>; 2]>,
+    hole_round: usize,
+    hole_player: usize,
+    board: Vec<Card>,
+    burn_cards: Vec<Card>,
+    phase: NlheDealPhase,
+}
+
+impl NlheLazyDealState {
+    pub fn new(player_count: usize, known_cards: &[Card]) -> Result<Self, NlheLazyDealError> {
+        if !(2..=9).contains(&player_count) {
+            return Err(NlheLazyDealError::InvalidPlayerCount);
+        }
+        Ok(Self {
+            deck: NlheDeck::new(known_cards)?,
+            hole_cards: vec![[None, None]; player_count],
+            hole_round: 0,
+            hole_player: 0,
+            board: Vec::with_capacity(5),
+            burn_cards: Vec::with_capacity(3),
+            phase: NlheDealPhase::HoleCards,
+        })
+    }
+
+    pub fn phase(&self) -> NlheDealPhase { self.phase }
+    pub fn player_count(&self) -> usize { self.hole_cards.len() }
+    pub fn board(&self) -> &[Card] { &self.board }
+    pub fn burn_cards(&self) -> &[Card] { &self.burn_cards }
+    pub fn remaining_cards(&self) -> usize { self.deck.remaining_count() }
+
+    /// Returns only the requested player's private cards, and only after both
+    /// cards have been dealt to that player.
+    pub fn hole_cards_for(&self, player: usize) -> Option<[Card; 2]> {
+        let cards = self.hole_cards.get(player)?;
+        Some([cards[0]?, cards[1]?])
+    }
+
+    pub fn is_complete(&self) -> bool { self.phase == NlheDealPhase::Complete }
+
+    /// Perform exactly one chance transition. The input draw must be uniform
+    /// on [0,1); the returned probability is conditional on all prior draws.
+    pub fn draw_next(&self, draw: f64) -> Result<(Self, f64), NlheLazyDealError> {
+        if self.is_complete() { return Err(NlheLazyDealError::AlreadyComplete); }
+        let mut next = self.clone();
+        let (card, probability) = next.deck.draw_uniform(draw)?;
+        match next.phase {
+            NlheDealPhase::HoleCards => {
+                next.hole_cards[next.hole_player][next.hole_round] = Some(card);
+                next.hole_player += 1;
+                if next.hole_player == next.player_count() {
+                    next.hole_player = 0;
+                    next.hole_round += 1;
+                    if next.hole_round == 2 { next.phase = NlheDealPhase::BurnFlop; }
+                }
+            }
+            NlheDealPhase::BurnFlop => {
+                next.burn_cards.push(card);
+                next.phase = NlheDealPhase::Flop;
+            }
+            NlheDealPhase::Flop => {
+                next.board.push(card);
+                if next.board.len() == 3 { next.phase = NlheDealPhase::BurnTurn; }
+            }
+            NlheDealPhase::BurnTurn => {
+                next.burn_cards.push(card);
+                next.phase = NlheDealPhase::Turn;
+            }
+            NlheDealPhase::Turn => {
+                next.board.push(card);
+                next.phase = NlheDealPhase::BurnRiver;
+            }
+            NlheDealPhase::BurnRiver => {
+                next.burn_cards.push(card);
+                next.phase = NlheDealPhase::River;
+            }
+            NlheDealPhase::River => {
+                next.board.push(card);
+                next.phase = NlheDealPhase::Complete;
+            }
+            NlheDealPhase::Complete => return Err(NlheLazyDealError::AlreadyComplete),
+        }
+        Ok((next, probability))
+    }
+}
+
 pub struct BetSizingAbstraction {
     /// Pot fractions used to create representative bet/raise sizes.
     pub pot_fractions: &'static [f64],
@@ -441,6 +556,62 @@ mod tests {
             assert_eq!(deck.remaining_count(), remaining - 1);
         }
         assert_eq!(deck.draw_uniform(0.5), Err(NlheDeckError::DeckExhausted));
+    }
+
+
+    #[test]
+    fn lazy_deal_transitions_one_card_at_a_time_for_six_max() {
+        let mut state = NlheLazyDealState::new(6, &[]).unwrap();
+        assert_eq!(state.phase(), NlheDealPhase::HoleCards);
+        assert_eq!(state.remaining_cards(), 52);
+        let mut dealt = Vec::new();
+        let mut transitions = 0;
+        while !state.is_complete() {
+            let (next, probability) = state.draw_next(0.37).unwrap();
+            assert!((probability - 1.0 / (52 - transitions) as f64).abs() < 1e-12);
+            state = next;
+            transitions += 1;
+            assert!(transitions <= 23);
+        }
+        assert_eq!(transitions, 23);
+        assert_eq!(state.phase(), NlheDealPhase::Complete);
+        assert_eq!(state.board().len(), 5);
+        assert_eq!(state.burn_cards().len(), 3);
+        for player in 0..6 {
+            let hand = state.hole_cards_for(player).unwrap();
+            dealt.extend(hand);
+        }
+        dealt.extend_from_slice(state.board());
+        dealt.extend_from_slice(state.burn_cards());
+        dealt.sort_by_key(Card::id);
+        dealt.dedup();
+        assert_eq!(dealt.len(), 23);
+        assert_eq!(state.remaining_cards(), 29);
+        assert_eq!(state.draw_next(0.5), Err(NlheLazyDealError::AlreadyComplete));
+    }
+
+    #[test]
+    fn lazy_deal_supports_nine_players_and_keeps_hands_private_by_index() {
+        let mut state = NlheLazyDealState::new(9, &[]).unwrap();
+        for _ in 0..18 {
+            state = state.draw_next(0.5).unwrap().0;
+        }
+        assert_eq!(state.phase(), NlheDealPhase::BurnFlop);
+        assert!(state.hole_cards_for(0).is_some());
+        assert!(state.hole_cards_for(8).is_some());
+        assert_eq!(state.board().len(), 0);
+        assert_eq!(state.burn_cards().len(), 0);
+        assert_eq!(state.remaining_cards(), 34);
+    }
+
+    #[test]
+    fn lazy_deal_rejects_invalid_player_counts_and_duplicate_known_cards() {
+        assert_eq!(NlheLazyDealState::new(1, &[]).unwrap_err(), NlheLazyDealError::InvalidPlayerCount);
+        let ace = Card::new(Rank::Ace, Suit::Spades);
+        assert_eq!(
+            NlheLazyDealState::new(6, &[ace, ace]).unwrap_err(),
+            NlheLazyDealError::Deck(NlheDeckError::DuplicateKnownCard)
+        );
     }
 
     #[test]
