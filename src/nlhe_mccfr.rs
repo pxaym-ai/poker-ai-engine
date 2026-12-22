@@ -6,7 +6,7 @@
 
 use crate::betting_round::{BettingRoundError, BettingRoundState, PlayerAction};
 use crate::card::Card;
-use crate::information_set::{intern_betting_history, BettingHistoryEventKey, BettingHistoryInterner, InformationSetKey, InformationSetStore};
+use crate::information_set::{intern_betting_history, BettingHistoryEventKey, BettingHistoryInterner, InformationSetError, InformationSetKey, InformationSetStore};
 use crate::nlhe::{PublicGameState, PublicStateError};
 use crate::street::Street;
 
@@ -373,6 +373,7 @@ pub enum NlhePolicyError {
     InvalidAverageStrategy,
     InvalidSample,
     EmptyPolicy,
+    InformationSet(InformationSetError),
     Observation(NlheObservationError),
 }
 
@@ -384,7 +385,9 @@ pub fn average_policy_for_decision(
     view: &NlheDecisionView,
     store: &InformationSetStore,
 ) -> Result<Option<Vec<NlhePolicyAction>>, NlhePolicyError> {
-    let Some(probabilities) = store.average_strategy_if_accumulated(view.information_set) else {
+    let probabilities = store.try_average_strategy_if_accumulated(view.information_set)
+        .map_err(NlhePolicyError::InformationSet)?;
+    let Some(probabilities) = probabilities else {
         return Ok(None);
     };
     if probabilities.len() != view.action_count() {
@@ -934,6 +937,43 @@ mod tests {
         assert!(betting.pot_bb() > 0.0);
         assert!(betting.players()[0].committed_this_street_bb > 0.0);
         assert_eq!(betting.current_player(), Some(1));
+    }
+
+    #[test]
+    fn decision_average_policy_remains_distinct_from_current_regret_matching() {
+        let public = public_state();
+        let observation = NlhePlayerObservation::new(
+            0,
+            [card(Rank::Ace, Suit::Spades), card(Rank::King, Suit::Spades)],
+            public.clone(),
+        ).unwrap();
+        let betting = BettingRoundState::new(public.players, 0, 0, 1.5, 1.0, 1.0).unwrap();
+        let abstraction = ExactPrivateHandAbstraction::new(ObservationOnlyBuckets);
+        let view = observation.abstracted_decision_view(&betting, &abstraction).unwrap();
+        let mut store = InformationSetStore::new();
+
+        let first_strategy: Vec<f64> = (0..view.action_count())
+            .map(|index| if index == 0 { 1.0 } else { 0.0 })
+            .collect();
+        store.accumulate_strategy_distribution(view.information_set, &first_strategy, 2.0).unwrap();
+        let mut second_strategy = vec![0.0; view.action_count()];
+        let last = view.action_count() - 1;
+        second_strategy[last] = 1.0;
+        store.accumulate_strategy_distribution(view.information_set, &second_strategy, 6.0).unwrap();
+
+        let average = average_policy_for_decision(&view, &store).unwrap().unwrap();
+        assert!((average[0].probability - 0.25).abs() < 1e-12);
+        assert!((average[last].probability - 0.75).abs() < 1e-12);
+
+        let mut regret_deltas = vec![0.0; view.action_count()];
+        regret_deltas[last] = 10.0;
+        store.add_regret_deltas(view.information_set, &regret_deltas).unwrap();
+        let current = store.current_strategy_if_present(view.information_set).unwrap();
+        assert_eq!(current[last], 1.0);
+
+        let average_after_regret_update = average_policy_for_decision(&view, &store).unwrap().unwrap();
+        assert!((average_after_regret_update[0].probability - 0.25).abs() < 1e-12);
+        assert!((average_after_regret_update[last].probability - 0.75).abs() < 1e-12);
     }
 
 }
