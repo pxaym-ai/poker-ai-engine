@@ -183,6 +183,13 @@ pub trait NlheInformationSetAbstraction {
     fn postflop_heads_up_second_actor_information_set_is_unique(&self) -> bool {
         false
     }
+
+    /// Opt in only when exact within-street traversal enumeration is valid.
+    /// Repeated opponent information sets reuse one sampled action. Chance
+    /// nodes and outcome spaces above the adapter's limit remain unsupported.
+    fn postflop_heads_up_multi_action_information_set_union_is_exact(&self) -> bool {
+        false
+    }
 }
 
 /// A single MCCFR decision node's stable action-index mapping.
