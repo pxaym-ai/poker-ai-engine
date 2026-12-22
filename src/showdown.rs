@@ -86,7 +86,7 @@ pub fn settle_showdown(
         let top: Vec<usize> = players.iter().enumerate()
             .filter_map(|(i, p)| (p.total_committed_bb == highest).then_some(i))
             .collect();
-        if top.len() == 1 && levels.len() >= 2 {
+        if top.len() == 1 && levels.len() >= 2 && !players[top[0]].folded {
             let second = levels[levels.len() - 2];
             let refund = (highest - second).max(0.0);
             adjusted[top[0]].total_committed_bb -= refund;
@@ -197,6 +197,19 @@ mod tests {
         assert!((result.total_pot_bb - 100.0).abs() < EPSILON);
         assert!((result.utilities[0] - 50.0).abs() < EPSILON);
         assert!((result.utilities[1] + 50.0).abs() < EPSILON);
+    }
+
+    #[test]
+    fn does_not_refund_uncalled_excess_to_a_folded_unique_top_contributor() {
+        let players = [player(100.0, true), player(50.0, false)];
+        let hands = [
+            [c(Rank::Ace, Suit::Spades), c(Rank::Ace, Suit::Hearts)],
+            [c(Rank::King, Suit::Spades), c(Rank::King, Suit::Hearts)],
+        ];
+        assert_eq!(
+            settle_showdown(&players, &hands, &board(), 0.0, None),
+            Err(ShowdownError::SidePot(SidePotError::NoEligiblePlayerForPot))
+        );
     }
 
     #[test]
