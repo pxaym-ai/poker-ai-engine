@@ -327,6 +327,21 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
         traverser: usize,
         store: &InformationSetStore,
     ) -> Result<Option<f64>, CfrTraversalError> {
+        if self.abstraction.postflop_multiway_information_set_union_is_exact()
+            && information_set.player as usize == traverser
+            && information_set.street != Street::Preflop
+            && information_set.street == Street::from_board(root.deal.board())
+                .map_err(|_| CfrTraversalError::InvalidGameState)?
+            && root.betting.players().len() >= 3
+            && root.betting.current_player().is_some()
+            && root.betting.current_player() != Some(traverser)
+            && root.deal.board().len() >= 3
+        {
+            return exact_traversal_inclusion_probability(
+                self, root, traverser, information_set, store, true,
+            );
+        }
+
         if self.abstraction.postflop_heads_up_multi_action_information_set_union_is_exact()
             && information_set.player as usize == traverser
             && information_set.street != Street::Preflop
@@ -643,6 +658,7 @@ mod tests {
             observation.public_state().betting_history.len() as u64
         }
         fn preflop_first_actor_information_set_is_root_only(&self) -> bool { true }
+        fn postflop_multiway_information_set_union_is_exact(&self) -> bool { true }
     }
 
     fn game() -> (NlheMccfrGame<ExactVisibleBuckets>, NlheMccfrState) {
@@ -2090,13 +2106,28 @@ mod tests {
         let target = game.decision_view(&state).unwrap();
         assert_eq!(target.player, 1);
         let store = InformationSetStore::new();
-        assert_eq!(
-            game.average_strategy_inclusion_probability_with_store(
-                &traversal_root, target.information_set, 1, &store,
-            ).unwrap(),
-            None,
-            "multiway target after two distinct opponent samples must stay unsupported until joint inclusion is enumerated exactly",
-        );
+
+        // With an uninitialized store, each opponent information set uses a
+        // uniform policy. The exact joint event is the product of the two
+        // independently sampled check probabilities. The generic enumerator
+        // must calculate this from the traversal root while retaining each
+        // opponent's sampled action assignment across traverser branches.
+        let first_opponent = game.decision_view(&traversal_root).unwrap();
+        let first_check = first_opponent.actions().iter()
+            .position(|action| *action == PlayerAction::Check).unwrap();
+        let after_first_check = game.apply_action(&traversal_root, first_check).unwrap();
+        let second_opponent = game.decision_view(&after_first_check).unwrap();
+        let second_check = second_opponent.actions().iter()
+            .position(|action| *action == PlayerAction::Check).unwrap();
+        let expected = (1.0 / first_opponent.action_count() as f64)
+            * (1.0 / second_opponent.action_count() as f64);
+
+        let actual = game.average_strategy_inclusion_probability_with_store(
+            &traversal_root, target.information_set, 1, &store,
+        ).unwrap().expect("exact multiway joint inclusion probability");
+        assert!((actual - expected).abs() < 1e-12,
+            "joint inclusion probability {actual}, expected {expected}");
+        assert!(actual > 0.0 && actual <= 1.0);
     }
 
 }
