@@ -1406,7 +1406,7 @@ mod tests {
             let before = self.game.node(&state.0)?;
             let next = self.game.apply_action(&state.0, action)?;
             let stop = match before {
-                LazyMccfrNode::Decision { player, information_set, .. }
+                LazyMccfrNode::Decision { information_set, .. }
                     if information_set == self.stop_after => true,
                 LazyMccfrNode::Decision { player: 0, information_set, .. }
                     if information_set == self.continue_through => action != self.continue_action,
