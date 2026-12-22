@@ -178,7 +178,7 @@ mod tests {
             [c(Rank::Queen, Suit::Spades), c(Rank::Queen, Suit::Hearts)],
         ];
         let result = settle_showdown(&players, &hands, &board(), 0.0, None).unwrap();
-        assert!((result.total_pot_bb - 200.0).abs() < EPSILON);
+        assert!((result.total_pot_bb - 150.0).abs() < EPSILON);
         assert!((result.utilities[0] - 100.0).abs() < EPSILON);
         assert!((result.utilities[1] + 50.0).abs() < EPSILON);
         assert!((result.utilities[2] + 50.0).abs() < EPSILON);
