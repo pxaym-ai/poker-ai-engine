@@ -442,6 +442,36 @@ mod tests {
         assert!((probability.unwrap() - 1.0).abs() < 1e-12);
     }
 
+
+    #[test]
+    fn later_preflop_actor_is_skipped_until_joint_action_inclusion_is_exact() {
+        let (game, root) = game();
+        let mut state = root.clone();
+        for _ in 0..4 {
+            state = game.sample_chance(&state, 0.37).unwrap().0;
+        }
+
+        // The first actor's call reaches the second actor. The probability
+        // that this information set is visited depends on the sampled action
+        // at the opponent's information set, so the hand-only root formula
+        // must not be reused for this later decision.
+        let first_view = game.decision_view(&state).unwrap();
+        let call = first_view.actions().iter()
+            .position(|action| *action == PlayerAction::Call)
+            .unwrap();
+        state = game.apply_action(&state, call).unwrap();
+        let second_view = game.decision_view(&state).unwrap();
+        assert_eq!(second_view.player, 1);
+
+        let probability = game.average_strategy_inclusion_probability(
+            &root,
+            second_view.information_set,
+            1,
+        ).unwrap();
+        assert_eq!(probability, None);
+    }
+
+
     #[test]
     fn hole_cards_are_sampled_one_at_a_time_before_preflop_decision() {
         let (game, mut state) = game();
