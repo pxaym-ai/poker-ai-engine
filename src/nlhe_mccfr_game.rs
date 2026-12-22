@@ -1434,6 +1434,206 @@ mod tests {
         }
     }
 
+
+    #[derive(Clone)]
+    struct SiblingTraversalState {
+        inner: NlheMccfrState,
+        branch: Option<usize>,
+        opponent_action: Option<usize>,
+    }
+
+    /// A deliberately small view over a real NLHE flop tree. The traverser
+    /// chooses one of two real bet sizes. Both lead to the same abstract
+    /// opponent information set and stable response-action ordering. The
+    /// target is reached on (branch 0, raise) OR (branch 1, all-in).
+    ///
+    /// This makes shared sampling observable: one sampled opponent action
+    /// gives P(target)=P(raise)+P(all-in), while independently resampling
+    /// each sibling would give 1-(1-P(raise))(1-P(all-in)).
+    struct RealNlheSiblingReuseTraversal<'a> {
+        game: &'a NlheMccfrGame<MultiActionExactBuckets>,
+        root_key: crate::information_set::InformationSetKey,
+        shared_opponent_key: crate::information_set::InformationSetKey,
+        target_key: crate::information_set::InformationSetKey,
+        bet_actions: [usize; 2],
+        target_actions: [usize; 2],
+    }
+
+    impl LazyMccfrGame for RealNlheSiblingReuseTraversal<'_> {
+        type State = SiblingTraversalState;
+
+        fn node(&self, state: &Self::State) -> Result<LazyMccfrNode, CfrTraversalError> {
+            let actual = self.game.node(&state.inner)?;
+            match (state.branch, state.opponent_action, actual) {
+                (None, None, LazyMccfrNode::Decision { player: 1, .. }) => {
+                    Ok(LazyMccfrNode::Decision {
+                        player: 1,
+                        information_set: self.root_key,
+                        action_count: 2,
+                    })
+                }
+                (Some(_), None, LazyMccfrNode::Decision {
+                    player: 0, action_count, ..
+                }) => Ok(LazyMccfrNode::Decision {
+                    player: 0,
+                    information_set: self.shared_opponent_key,
+                    action_count,
+                }),
+                (Some(branch), Some(action), LazyMccfrNode::Decision {
+                    player: 1, action_count, ..
+                }) if action == self.target_actions[branch] => {
+                    Ok(LazyMccfrNode::Decision {
+                        player: 1,
+                        information_set: self.target_key,
+                        action_count,
+                    })
+                }
+                _ => Ok(LazyMccfrNode::Terminal { utilities: vec![0.0, 0.0] }),
+            }
+        }
+
+        fn sample_chance(
+            &self,
+            state: &Self::State,
+            draw: f64,
+        ) -> Result<(Self::State, f64), CfrTraversalError> {
+            let (inner, probability) = self.game.sample_chance(&state.inner, draw)?;
+            Ok((SiblingTraversalState {
+                inner,
+                branch: state.branch,
+                opponent_action: state.opponent_action,
+            }, probability))
+        }
+
+        fn apply_action(
+            &self,
+            state: &Self::State,
+            action: usize,
+        ) -> Result<Self::State, CfrTraversalError> {
+            let before = self.game.node(&state.inner)?;
+            let actual_action = if state.branch.is_none() {
+                *self.bet_actions.get(action)
+                    .ok_or(CfrTraversalError::InvalidGameTransition)?
+            } else {
+                action
+            };
+            let inner = self.game.apply_action(&state.inner, actual_action)?;
+            let (branch, opponent_action) = match before {
+                LazyMccfrNode::Decision { player: 1, .. } if state.branch.is_none() =>
+                    (Some(action), None),
+                LazyMccfrNode::Decision { player: 0, .. } =>
+                    (state.branch, Some(action)),
+                _ => (state.branch, state.opponent_action),
+            };
+            Ok(SiblingTraversalState { inner, branch, opponent_action })
+        }
+    }
+
+    #[test]
+    fn real_nlhe_sibling_branches_reuse_one_opponent_sample_exactly() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.starting_stack_bb = 10.0;
+        let (game, mut root) =
+            NlheMccfrGame::new(config, 0, &[], MultiActionExactBuckets).unwrap();
+
+        // Deal a real flop with player 1 first to act.
+        for draw in [0.0, 0.0, 0.0, 0.0] {
+            root = game.sample_chance(&root, draw)?.0;
+        }
+        let preflop = game.decision_view(&root).unwrap();
+        let call = preflop.actions().iter()
+            .position(|action| *action == PlayerAction::Call).unwrap();
+        root = game.apply_action(&root, call).unwrap();
+        let big_blind = game.decision_view(&root).unwrap();
+        let check = big_blind.actions().iter()
+            .position(|action| *action == PlayerAction::Check).unwrap();
+        root = game.apply_action(&root, check).unwrap();
+        for draw in [0.0, 0.0, 0.0, 0.0] {
+            root = game.sample_chance(&root, draw).unwrap().0;
+        }
+        assert_eq!(root.deal.board().len(), 3);
+        assert_eq!(root.betting.current_player(), Some(1));
+
+        let root_view = game.decision_view(&root).unwrap();
+        let bet_indices: Vec<usize> = root_view.actions().iter().enumerate()
+            .filter_map(|(i, action)| matches!(action, PlayerAction::BetTo(_)).then_some(i))
+            .take(2).collect();
+        assert_eq!(bet_indices.len(), 2, "flop must expose two real bet sizes");
+
+        let response_views: Vec<_> = bet_indices.iter().map(|index| {
+            let after_bet = game.apply_action(&root, *index).unwrap();
+            assert_eq!(after_bet.betting.current_player(), Some(0));
+            game.decision_view(&after_bet).unwrap()
+        }).collect();
+        assert_eq!(response_views[0].action_count(), response_views[1].action_count(),
+            "sibling bet sizes must expose stable opponent action dimensions");
+
+        let raise_index = response_views[0].actions().iter()
+            .position(|action| matches!(action, PlayerAction::RaiseTo(_))).unwrap();
+        let all_in_index = response_views[0].actions().iter()
+            .position(|action| matches!(action, PlayerAction::AllIn)).unwrap();
+        assert!(matches!(response_views[1].actions()[raise_index], PlayerAction::RaiseTo(_)));
+        assert_eq!(response_views[1].actions()[all_in_index], PlayerAction::AllIn);
+
+        let shared_opponent_key = crate::information_set::InformationSetKey {
+            player: 0,
+            street: Street::Flop,
+            private_hand_bucket: 0,
+            public_state_bucket: 0,
+            betting_history_bucket: 0,
+        };
+        let target_key = crate::information_set::InformationSetKey {
+            player: 1,
+            street: Street::Flop,
+            private_hand_bucket: 0,
+            public_state_bucket: 77,
+            betting_history_bucket: 77,
+        };
+        let traversal = RealNlheSiblingReuseTraversal {
+            game: &game,
+            root_key: root_view.information_set,
+            shared_opponent_key,
+            target_key,
+            bet_actions: [bet_indices[0], bet_indices[1]],
+            target_actions: [raise_index, all_in_index],
+        };
+
+        // Assign P(raise)=0.2 and P(all-in)=0.3. The other two
+        // responses carry the remaining 0.5 probability.
+        let mut regrets = vec![0.0; response_views[0].action_count()];
+        let fold_index = response_views[0].actions().iter()
+            .position(|action| matches!(action, PlayerAction::Fold)).unwrap();
+        let call_index = response_views[0].actions().iter()
+            .position(|action| matches!(action, PlayerAction::Call)).unwrap();
+        regrets[fold_index] = 2.0;
+        regrets[call_index] = 3.0;
+        regrets[raise_index] = 2.0;
+        regrets[all_in_index] = 3.0;
+        let mut store = InformationSetStore::new();
+        store.add_regret_deltas(shared_opponent_key, &regrets).unwrap();
+
+        let strategy = store.current_strategy_if_present(shared_opponent_key).unwrap();
+        assert!((strategy[raise_index] - 0.2).abs() < 1e-12);
+        assert!((strategy[all_in_index] - 0.3).abs() < 1e-12);
+
+        let wrapped_root = SiblingTraversalState {
+            inner: root,
+            branch: None,
+            opponent_action: None,
+        };
+        let exact = crate::lazy_mccfr::exact_traversal_inclusion_probability(
+            &traversal, &wrapped_root, 1, target_key, &store, false,
+        ).unwrap().unwrap();
+
+        // Correct shared-sample union is 0.2 + 0.3 = 0.5.
+        // Incorrect independent resampling would yield 1-(0.8*0.7)=0.44.
+        assert!((exact - 0.5).abs() < 1e-12,
+            "shared opponent sample union {exact}, expected 0.5");
+        assert!((exact - 0.44).abs() > 0.05,
+            "the result must reject independent sibling resampling");
+    }
+
     #[test]
     fn heads_up_postflop_multi_raise_inclusion_matches_exact_policy_product() {
         const SAMPLES: u64 = 20_000;
