@@ -1594,6 +1594,7 @@ mod tests {
             private_hand_bucket: 0,
             public_state_bucket: 0,
             betting_history_bucket: 0,
+        betting_history_id: 0,
         };
         let target_key = crate::information_set::InformationSetKey {
             player: 1,
@@ -1601,6 +1602,7 @@ mod tests {
             private_hand_bucket: 0,
             public_state_bucket: 77,
             betting_history_bucket: 77,
+        betting_history_id: 0,
         };
         let traversal = RealNlheSiblingReuseTraversal {
             game: &game,
