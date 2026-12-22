@@ -1031,6 +1031,70 @@ mod tests {
         }
     }
 
+    #[test]
+    fn shared_opponent_sample_ht_matches_exact_two_outcome_expectation() {
+        let opponent = key(1, 241);
+        let targets = [key(0, 242), key(0, 243)];
+        let game = CorrelatedHitGame { expansions: Cell::new(0) };
+
+        // The opponent information set is sampled once and its action is
+        // reused on both traverser branches. Enumerate one seed for each
+        // possible action rather than estimating the expectation by Monte
+        // Carlo: each action has exact probability 1/2.
+        let seed_for_action = |wanted: usize| {
+            (1..100_000_u64)
+                .find(|seed| {
+                    let mut rng = XorShift64::new(*seed);
+                    usize::from(rng.next_f64() >= 0.5) == wanted
+                })
+                .expect("a seed for each opponent action should exist")
+        };
+
+        let mut conditional_contributions = [[0.0_f64; 2]; 2];
+        for action in 0..2 {
+            let mut store = InformationSetStore::new();
+            // Regret matching produces the exact opponent strategy [0.5, 0.5].
+            store.add_regret_deltas(opponent, &[1.0, 1.0]).unwrap();
+            game.expansions.set(0);
+            sample_lazy_traversal(
+                &game,
+                &0,
+                2,
+                0,
+                &mut store,
+                seed_for_action(action),
+            ).unwrap();
+
+            let snapshot = store.strategy_sum_snapshot();
+            if action == 0 {
+                assert_eq!(game.expansions.get(), 4);
+                for (index, target) in targets.iter().enumerate() {
+                    let values = snapshot.get(target)
+                        .expect("both correlated target information sets must be visited");
+                    conditional_contributions[index] = [values[0], values[1]];
+                    // own reach 0.5 / inclusion probability 0.5,
+                    // multiplied by the local action probability 0.5.
+                    assert_eq!(values, &[0.5, 0.5]);
+                }
+            } else {
+                assert_eq!(game.expansions.get(), 0);
+                for target in targets {
+                    assert!(!snapshot.contains_key(&target));
+                }
+            }
+        }
+
+        // Exact expectation: 0.5 * (0.5 strategy contribution when hit)
+        // + 0.5 * (0 when missed) = 0.25 per action and target.
+        for target in 0..2 {
+            for action in 0..2 {
+                let exact_expectation =
+                    0.5 * conditional_contributions[target][action] + 0.5 * 0.0;
+                assert!((exact_expectation - 0.25).abs() < 1e-12);
+            }
+        }
+    }
+
     struct OverlappingHistoryAverageGame;
 
     impl LazyMccfrGame for OverlappingHistoryAverageGame {
