@@ -51,6 +51,13 @@ impl InformationSetStore {
 
     /// Snapshot cumulative counterfactual regret values for diagnostics and
     /// estimator validation.
+    /// Snapshot cumulative average-strategy realization weights.
+    pub fn strategy_sum_snapshot(&self) -> HashMap<InformationSetKey, Vec<f64>> {
+        self.nodes.iter()
+            .map(|(key, node)| (*key, node.strategy_sum().to_vec()))
+            .collect()
+    }
+
     pub fn regret_sum_snapshot(&self) -> HashMap<InformationSetKey, Vec<f64>> {
         self.nodes.iter()
             .map(|(key, node)| (*key, node.regret_sum().to_vec()))
