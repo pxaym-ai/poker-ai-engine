@@ -306,7 +306,7 @@ fn walk_external_sampled(
 /// probability. Chance and other players' reach probabilities are deliberately
 /// excluded. Repeated histories in one information set must agree on own reach,
 /// as required by perfect recall.
-fn accumulate_full_average(
+pub(crate) fn accumulate_full_average(
     root: &CfrGameNode,
     player_count: usize,
     store: &mut InformationSetStore,
