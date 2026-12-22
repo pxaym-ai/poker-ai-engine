@@ -281,6 +281,20 @@ mod tests {
     }
 
     #[test]
+    fn scoped_interners_reuse_local_ids_but_never_alias_across_solvers() {
+        let history = vec![BettingHistoryEventKey {
+            player: 2, action: 5, amount_to_bb_bits: 2.5_f64.to_bits(),
+        }];
+        let mut first = BettingHistoryInterner::default();
+        let mut second = BettingHistoryInterner::default();
+        let first_id = first.intern(history.clone());
+        assert_eq!(first_id, first.intern(history.clone()));
+        assert_ne!(first_id, second.intern(history));
+        assert_eq!(first.len(), 1);
+        assert_eq!(second.len(), 1);
+    }
+
+    #[test]
     fn complete_history_interning_preserves_distinct_sequences_and_own_actions() {
         let check = BettingHistoryEventKey { player: 0, action: 2, amount_to_bb_bits: 1.0_f64.to_bits() };
         let call = BettingHistoryEventKey { player: 0, action: 3, amount_to_bb_bits: 1.0_f64.to_bits() };
