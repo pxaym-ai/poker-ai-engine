@@ -210,6 +210,7 @@ mod tests {
             private_hand_bucket: bucket,
             public_state_bucket: 0,
             betting_history_bucket: 0,
+        betting_history_id: 0,
         }
     }
 
