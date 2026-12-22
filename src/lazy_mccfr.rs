@@ -383,7 +383,8 @@ mod tests {
         for seed in 1..=samples as u64 {
             let mut store = InformationSetStore::new();
             sample_lazy_traversal(&ChanceDecisionGame, &0, 2, 0, &mut store, seed).unwrap();
-            let deltas = store.regret_sum_snapshot().get(&info).unwrap();
+            let snapshot = store.regret_sum_snapshot();
+            let deltas = snapshot.get(&info).unwrap();
             for action in 0..2 {
                 sampled_sum[action] += deltas[action];
             }
