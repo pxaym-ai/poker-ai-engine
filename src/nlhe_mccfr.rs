@@ -17,6 +17,7 @@ pub enum NlheObservationError {
     InvalidPublicState(PublicStateError),
     Betting(BettingRoundError),
     InvalidBuckets,
+    InconsistentBettingState,
 }
 
 impl From<PublicStateError> for NlheObservationError {
@@ -84,9 +85,7 @@ impl NlhePlayerObservation {
         public_state_bucket: u32,
         betting_history_bucket: u64,
     ) -> Result<NlheDecisionView, NlheObservationError> {
-        if betting.current_player() != Some(self.player) {
-            return Err(NlheObservationError::WrongActor);
-        }
+        self.validate_betting_state(betting)?;
         let actions = betting.legal_actions()?;
         if actions.is_empty() { return Err(NlheObservationError::Betting(BettingRoundError::NoActionAvailable)); }
         Ok(NlheDecisionView {
@@ -97,6 +96,63 @@ impl NlhePlayerObservation {
             actions,
         })
     }
+
+    /// Build the information set through an abstraction that receives only
+    /// this player's observation. Hidden deal state is not part of this API.
+    pub fn abstracted_decision_view<A: NlheInformationSetAbstraction>(
+        &self,
+        betting: &BettingRoundState,
+        abstraction: &A,
+    ) -> Result<NlheDecisionView, NlheObservationError> {
+        self.validate_betting_state(betting)?;
+        let actions = betting.legal_actions()?;
+        if actions.is_empty() {
+            return Err(NlheObservationError::Betting(BettingRoundError::NoActionAvailable));
+        }
+        Ok(NlheDecisionView {
+            player: self.player,
+            information_set: self.information_set_key(
+                abstraction.private_hand_bucket(self),
+                abstraction.public_state_bucket(self),
+                abstraction.betting_history_bucket(self),
+            ),
+            actions,
+        })
+    }
+
+    fn validate_betting_state(
+        &self,
+        betting: &BettingRoundState,
+    ) -> Result<(), NlheObservationError> {
+        let public = &self.public;
+        let players_match = betting.players().len() == public.players.len()
+            && betting.players().iter().zip(&public.players).all(|(left, right)| {
+                (left.stack_bb - right.stack_bb).abs() <= 1e-8
+                    && (left.committed_this_street_bb - right.committed_this_street_bb).abs() <= 1e-8
+                    && (left.total_committed_bb - right.total_committed_bb).abs() <= 1e-8
+                    && left.folded == right.folded
+                    && left.all_in == right.all_in
+            });
+        if betting.current_player() != Some(self.player)
+            || betting.button() != public.button
+            || (betting.pot_bb() - public.pot_bb).abs() > 1e-8
+            || (betting.current_bet_bb() - public.current_bet_bb).abs() > 1e-8
+            || (betting.min_raise_increment_bb() - public.min_raise_increment_bb).abs() > 1e-8
+            || !players_match
+        {
+            return Err(NlheObservationError::InconsistentBettingState);
+        }
+        Ok(())
+    }
+}
+
+/// Information-set abstraction contract. Each bucket is computed from the
+/// acting player's observation only; implementations do not receive a deal,
+/// deck, opponent cards, or future board cards.
+pub trait NlheInformationSetAbstraction {
+    fn private_hand_bucket(&self, observation: &NlhePlayerObservation) -> u32;
+    fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32;
+    fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64;
 }
 
 /// A single MCCFR decision node's stable action-index mapping.
@@ -189,6 +245,54 @@ mod tests {
         assert_eq!(
             NlhePlayerObservation::new(0, hand, public),
             Err(NlheObservationError::InvalidBuckets)
+        );
+    }
+
+    struct ObservationOnlyBuckets;
+
+    impl NlheInformationSetAbstraction for ObservationOnlyBuckets {
+        fn private_hand_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+            observation.hole_cards()[0].id() as u32
+        }
+        fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+            observation.board().len() as u32
+        }
+        fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64 {
+            observation.public_state().betting_history.len() as u64
+        }
+    }
+
+    #[test]
+    fn abstracted_view_builds_key_from_player_observation_only() {
+        let observation = NlhePlayerObservation::new(
+            0,
+            [card(Rank::Ace, Suit::Spades), card(Rank::King, Suit::Spades)],
+            public_state(),
+        ).unwrap();
+        let betting = BettingRoundState::new(
+            public_state().players, 0, 0, 1.5, 1.0, 1.0,
+        ).unwrap();
+        let view = observation.abstracted_decision_view(
+            &betting, &ObservationOnlyBuckets,
+        ).unwrap();
+        assert_eq!(view.information_set.private_hand_bucket, card(Rank::Ace, Suit::Spades).id() as u32);
+        assert_eq!(view.information_set.public_state_bucket, 0);
+        assert_eq!(view.information_set.betting_history_bucket, 0);
+    }
+
+    #[test]
+    fn decision_view_rejects_drift_between_public_and_betting_state() {
+        let observation = NlhePlayerObservation::new(
+            0,
+            [card(Rank::Ace, Suit::Spades), card(Rank::King, Suit::Spades)],
+            public_state(),
+        ).unwrap();
+        let betting = BettingRoundState::new(
+            public_state().players, 0, 0, 2.5, 1.0, 1.0,
+        ).unwrap();
+        assert_eq!(
+            observation.decision_view(&betting, 1, 2, 3),
+            Err(NlheObservationError::InconsistentBettingState)
         );
     }
 
