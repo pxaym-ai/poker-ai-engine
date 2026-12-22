@@ -153,6 +153,15 @@ pub trait NlheInformationSetAbstraction {
     fn private_hand_bucket(&self, observation: &NlhePlayerObservation) -> u32;
     fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32;
     fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64;
+
+    /// Opt in only when no later preflop decision history in the same
+    /// traversal can map to the first actor's root information-set key.
+    /// This guarantee is required for the exact first-actor inclusion
+    /// probability; abstractions that cannot guarantee it must keep the
+    /// default false and average-strategy accumulation will be skipped.
+    fn preflop_first_actor_information_set_is_root_only(&self) -> bool {
+        false
+    }
 }
 
 /// A single MCCFR decision node's stable action-index mapping.
