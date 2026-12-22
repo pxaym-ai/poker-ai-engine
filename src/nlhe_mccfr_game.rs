@@ -312,6 +312,85 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
         traverser: usize,
         store: &InformationSetStore,
     ) -> Result<Option<f64>, CfrTraversalError> {
+        if self.abstraction.postflop_heads_up_second_actor_information_set_is_unique()
+            && information_set.player as usize == traverser
+            && information_set.street != Street::Preflop
+            && information_set.street == Street::from_board(root.deal.board())
+                .map_err(|_| CfrTraversalError::InvalidGameState)?
+            && root.betting.players().len() == 2
+            && root.betting.current_player().is_some()
+            && root.betting.current_player() != Some(traverser)
+            && root.deal.board().len() >= 3
+        {
+            let opponent = root.betting.current_player().unwrap();
+            let opponent_view = self.decision_view(root)?;
+            let opponent_strategy = store.current_strategy_or_uniform(
+                opponent_view.information_set,
+                opponent_view.action_count(),
+            ).map_err(CfrTraversalError::InformationSet)?;
+            let traverser_hand = root.deal.hole_cards_for(traverser)
+                .ok_or(CfrTraversalError::InvalidGameState)?;
+            let mut inclusion_probability = 0.0_f64;
+
+            for (action_index, action_probability) in
+                opponent_strategy.iter().copied().enumerate()
+            {
+                if action_probability <= 0.0 {
+                    continue;
+                }
+                let selected = opponent_view.action(action_index)
+                    .ok_or(CfrTraversalError::InvalidGameTransition)?;
+                let mut next = root.clone();
+                opponent_view.apply_index(&mut next.betting, action_index)
+                    .map_err(|_| CfrTraversalError::InvalidGameTransition)?;
+                if next.betting.current_player() != Some(traverser) {
+                    continue;
+                }
+
+                let action_kind = match selected {
+                    PlayerAction::Fold => BettingActionKind::Fold,
+                    PlayerAction::Check => BettingActionKind::Check,
+                    PlayerAction::Call => BettingActionKind::Call,
+                    PlayerAction::BetTo(_) => BettingActionKind::Bet,
+                    PlayerAction::RaiseTo(_) => BettingActionKind::Raise,
+                    PlayerAction::AllIn => BettingActionKind::AllIn,
+                };
+                next.betting_history.push(BettingEvent {
+                    player: opponent as u8,
+                    action: action_kind,
+                    amount_to_bb: next.betting.players()[opponent].committed_this_street_bb,
+                });
+                let public = PublicGameState {
+                    street: information_set.street,
+                    board: next.deal.board().to_vec(),
+                    players: next.betting.players().to_vec(),
+                    button: next.betting.button(),
+                    current_player: traverser,
+                    pot_bb: next.betting.pot_bb(),
+                    current_bet_bb: next.betting.current_bet_bb(),
+                    min_raise_increment_bb: next.betting.min_raise_increment_bb(),
+                    betting_history: next.betting_history.clone(),
+                };
+                let observation = NlhePlayerObservation::new(
+                    traverser,
+                    traverser_hand,
+                    public,
+                ).map_err(|_| CfrTraversalError::InvalidGameState)?;
+                let target_view = observation.abstracted_decision_view(
+                    &next.betting,
+                    &self.abstraction,
+                ).map_err(|_| CfrTraversalError::InvalidGameState)?;
+                if target_view.information_set == information_set {
+                    inclusion_probability += action_probability;
+                }
+            }
+
+            if inclusion_probability <= 0.0 {
+                return Ok(None);
+            }
+            return Ok(Some(inclusion_probability));
+        }
+
         if self.abstraction.preflop_heads_up_second_actor_information_set_is_unique()
             && self.abstraction.preflop_private_hand_bucket_is_order_invariant()
             && information_set.player as usize == traverser
@@ -592,6 +671,7 @@ mod tests {
         fn preflop_first_actor_information_set_is_root_only(&self) -> bool { true }
         fn preflop_private_hand_bucket_is_order_invariant(&self) -> bool { true }
         fn preflop_heads_up_second_actor_information_set_is_unique(&self) -> bool { true }
+        fn postflop_heads_up_second_actor_information_set_is_unique(&self) -> bool { true }
     }
 
     #[test]
@@ -1181,6 +1261,115 @@ mod tests {
             }
             other => panic!("expected real river showdown terminal, got {:?}", other),
         }
+    }
+
+
+    struct TruncatedPostflopTraversal<'a> {
+        game: &'a NlheMccfrGame<TraversalMergedBuckets>,
+    }
+
+    impl LazyMccfrGame for TruncatedPostflopTraversal<'_> {
+        type State = (NlheMccfrState, bool);
+
+        fn node(&self, state: &Self::State) -> Result<LazyMccfrNode, CfrTraversalError> {
+            if state.1 {
+                return Ok(LazyMccfrNode::Terminal { utilities: vec![0.0, 0.0] });
+            }
+            self.game.node(&state.0)
+        }
+
+        fn sample_chance(
+            &self,
+            state: &Self::State,
+            draw: f64,
+        ) -> Result<(Self::State, f64), CfrTraversalError> {
+            let (next, probability) = self.game.sample_chance(&state.0, draw)?;
+            Ok(((next, false), probability))
+        }
+
+        fn apply_action(
+            &self,
+            state: &Self::State,
+            action: usize,
+        ) -> Result<Self::State, CfrTraversalError> {
+            let before = self.game.node(&state.0)?;
+            let next = self.game.apply_action(&state.0, action)?;
+            let stop = matches!(before, LazyMccfrNode::Decision { player: 0, .. });
+            Ok((next, stop))
+        }
+
+        fn average_strategy_inclusion_probability_with_store(
+            &self,
+            root: &Self::State,
+            information_set: crate::information_set::InformationSetKey,
+            traverser: usize,
+            store: &InformationSetStore,
+        ) -> Result<Option<f64>, CfrTraversalError> {
+            self.game.average_strategy_inclusion_probability_with_store(
+                &root.0, information_set, traverser, store,
+            )
+        }
+    }
+
+    #[test]
+    fn heads_up_postflop_second_actor_ht_average_is_unbiased() {
+        const SAMPLES: u64 = 12_000;
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        let (game, mut root) =
+            NlheMccfrGame::new(config, 0, &[], TraversalMergedBuckets).unwrap();
+
+        for draw in [0.0, 0.0, 0.0, 0.0] {
+            root = game.sample_chance(&root, draw).unwrap().0;
+        }
+        let preflop = game.decision_view(&root).unwrap();
+        let call = preflop.actions().iter()
+            .position(|action| *action == PlayerAction::Call).unwrap();
+        root = game.apply_action(&root, call).unwrap();
+        let big_blind = game.decision_view(&root).unwrap();
+        let check = big_blind.actions().iter()
+            .position(|action| *action == PlayerAction::Check).unwrap();
+        root = game.apply_action(&root, check).unwrap();
+        for draw in [0.0, 0.0, 0.0, 0.0] {
+            root = game.sample_chance(&root, draw).unwrap().0;
+        }
+        assert_eq!(root.deal.board().len(), 3);
+        assert_eq!(root.betting.current_player(), Some(1));
+
+        let opponent_view = game.decision_view(&root).unwrap();
+        let check_index = opponent_view.actions().iter()
+            .position(|action| *action == PlayerAction::Check).unwrap();
+        let mut store = InformationSetStore::new();
+        let mut regrets = vec![0.0; opponent_view.action_count()];
+        regrets[check_index] = 1.0;
+        let other = (0..regrets.len()).find(|index| *index != check_index).unwrap();
+        regrets[other] = 3.0;
+        store.add_regret_deltas(opponent_view.information_set, &regrets).unwrap();
+        let opponent_policy = store.current_strategy_if_present(opponent_view.information_set).unwrap();
+        assert!((opponent_policy[check_index] - 0.25).abs() < 1e-12);
+
+        let after_check = game.apply_action(&root, check_index).unwrap();
+        let target = game.decision_view(&after_check).unwrap().information_set;
+        assert_eq!(target.player, 0);
+        assert_eq!(target.street, Street::Flop);
+        let exact_probability = game.average_strategy_inclusion_probability_with_store(
+            &root, target, 0, &store,
+        ).unwrap().unwrap();
+        assert!((exact_probability - 0.25).abs() < 1e-12);
+
+        let traversal = TruncatedPostflopTraversal { game: &game };
+        for seed in 1..=SAMPLES {
+            let stats = sample_lazy_traversal(
+                &traversal, &(root.clone(), false), 2, 0, &mut store, seed,
+            ).unwrap();
+            assert_eq!(stats.average_strategy_skipped_information_sets, 0);
+        }
+
+        let sums = store.strategy_sum_snapshot();
+        let target_sum = sums.get(&target).expect("postflop target average must be accumulated");
+        let mean_weight = target_sum.iter().sum::<f64>() / SAMPLES as f64;
+        assert!((mean_weight - 1.0).abs() < 0.035,
+            "mean HT weight {mean_weight}, expected 1.0");
     }
 
 }
