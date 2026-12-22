@@ -32,17 +32,15 @@ pub trait LazyMccfrGame {
 
     fn node(&self, state: &Self::State) -> Result<LazyMccfrNode, CfrTraversalError>;
 
-    fn chance_probability(
+    /// Sample one chance transition using a uniform draw in [0, 1).
+    /// Return the successor state and the selected outcome's probability.
+    /// Implementations must map the draw according to the game's true chance
+    /// distribution without enumerating the complete outcome space.
+    fn sample_chance(
         &self,
         state: &Self::State,
-        outcome: usize,
-    ) -> Result<f64, CfrTraversalError>;
-
-    fn apply_chance(
-        &self,
-        state: &Self::State,
-        outcome: usize,
-    ) -> Result<Self::State, CfrTraversalError>;
+        draw: f64,
+    ) -> Result<(Self::State, f64), CfrTraversalError>;
 
     fn apply_action(
         &self,
@@ -126,19 +124,15 @@ fn walk<G: LazyMccfrGame>(
             Ok(utilities)
         }
         LazyMccfrNode::Chance { outcome_count } => {
+            // outcome_count is retained as a cheap validity signal for now;
+            // the adapter samples directly and need not enumerate outcomes.
             if outcome_count == 0 {
                 return Err(CfrTraversalError::InvalidChanceOutcomes);
             }
-            let mut probabilities = Vec::with_capacity(outcome_count);
-            for outcome in 0..outcome_count {
-                let probability = game.chance_probability(state, outcome)?;
-                if !probability.is_finite() || probability < 0.0 {
-                    return Err(CfrTraversalError::InvalidChanceOutcomes);
-                }
-                probabilities.push(probability);
+            let (child, probability) = game.sample_chance(state, rng.next_f64())?;
+            if !probability.is_finite() || probability <= 0.0 || probability > 1.0 {
+                return Err(CfrTraversalError::InvalidChanceOutcomes);
             }
-            let selected = rng.sample_index(&probabilities)?;
-            let child = game.apply_chance(state, selected)?;
             walk(
                 game, &child, player_count, traverser, store, rng,
                 sampled_actions, regret_deltas, visited_states,
@@ -288,11 +282,7 @@ mod tests {
             })
         }
 
-        fn chance_probability(&self, _: &u8, _: usize) -> Result<f64, CfrTraversalError> {
-            Err(CfrTraversalError::InvalidChanceOutcomes)
-        }
-
-        fn apply_chance(&self, _: &u8, _: usize) -> Result<u8, CfrTraversalError> {
+        fn sample_chance(&self, _: &u8, _: f64) -> Result<(u8, f64), CfrTraversalError> {
             Err(CfrTraversalError::InvalidChanceOutcomes)
         }
 
@@ -341,10 +331,9 @@ mod tests {
             fn node(&self, _: &()) -> Result<LazyMccfrNode, CfrTraversalError> {
                 Ok(LazyMccfrNode::Chance { outcome_count: 2 })
             }
-            fn chance_probability(&self, _: &(), i: usize) -> Result<f64, CfrTraversalError> {
-                Ok(if i == 0 { 0.2 } else { 0.2 })
+            fn sample_chance(&self, _: &(), _: f64) -> Result<((), f64), CfrTraversalError> {
+                Ok(((), 0.4))
             }
-            fn apply_chance(&self, _: &(), _: usize) -> Result<(), CfrTraversalError> { Ok(()) }
             fn apply_action(&self, _: &(), _: usize) -> Result<(), CfrTraversalError> {
                 Err(CfrTraversalError::EmptyDecisionActions)
             }
@@ -395,19 +384,14 @@ mod tests {
             })
         }
 
-        fn chance_probability(&self, _: &u8, outcome: usize) -> Result<f64, CfrTraversalError> {
-            match outcome {
-                0 => Ok(0.25),
-                1 => Ok(0.75),
-                _ => Err(CfrTraversalError::InvalidChanceOutcomes),
+        fn sample_chance(&self, _: &u8, draw: f64) -> Result<(u8, f64), CfrTraversalError> {
+            if !(0.0..1.0).contains(&draw) {
+                return Err(CfrTraversalError::InvalidChanceOutcomes);
             }
-        }
-
-        fn apply_chance(&self, _: &u8, outcome: usize) -> Result<u8, CfrTraversalError> {
-            match outcome {
-                0 => Ok(1),
-                1 => Ok(2),
-                _ => Err(CfrTraversalError::InvalidChanceOutcomes),
+            if draw < 0.25 {
+                Ok((1, 0.25))
+            } else {
+                Ok((2, 0.75))
             }
         }
 
