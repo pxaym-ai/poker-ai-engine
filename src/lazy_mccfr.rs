@@ -875,7 +875,8 @@ mod tests {
                 ).unwrap();
             }
 
-            let observed = sampled.strategy_sum_snapshot()
+            let strategy_snapshot = sampled.strategy_sum_snapshot();
+            let observed = strategy_snapshot
                 .get(&information_set)
                 .unwrap_or_else(|| panic!("missing average strategy for traverser {traverser}"));
             let expected = iterations as f64 * 0.5;
