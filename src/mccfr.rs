@@ -54,12 +54,12 @@ struct PendingUpdates {
 /// Deterministic xorshift generator. A fixed seed makes sampled training runs
 /// reproducible and allows exact regression tests.
 #[derive(Debug, Clone)]
-struct XorShift64 {
+pub(crate) struct XorShift64 {
     state: u64,
 }
 
 impl XorShift64 {
-    fn new(seed: u64) -> Self {
+    pub(crate) fn new(seed: u64) -> Self {
         // Scramble caller-provided seeds before using them as xorshift state.
         // Small sequential seeds otherwise produce extremely small first
         // outputs, biasing early chance/action samples toward the first branch.
@@ -85,7 +85,7 @@ impl XorShift64 {
         ((self.next_u64() >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
     }
 
-    fn sample_index(&mut self, probabilities: &[f64]) -> Result<usize, CfrTraversalError> {
+    pub(crate) fn sample_index(&mut self, probabilities: &[f64]) -> Result<usize, CfrTraversalError> {
         if probabilities.is_empty()
             || probabilities.iter().any(|p| !p.is_finite() || *p < 0.0)
             || (probabilities.iter().sum::<f64>() - 1.0).abs() > 1e-9
