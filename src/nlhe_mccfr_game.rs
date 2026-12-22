@@ -1911,6 +1911,73 @@ mod tests {
     }
 
     #[test]
+    fn three_player_postflop_unknown_inclusion_skips_average_but_runs_regret_traversal() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 3;
+        let (game, mut state) =
+            NlheMccfrGame::new(config, 1, &[], AllHandsSameBucket).unwrap();
+
+        // Complete a real three-way preflop round without folding, then deal
+        // a real flop. Button 1 makes player 2 act first postflop, followed
+        // by traverser 0.
+        for draw in [0.0, 0.0, 0.0, 0.0, 0.0, 0.0] {
+            state = game.sample_chance(&state, draw).unwrap().0;
+        }
+        for _ in 0..6 {
+            if state.betting.is_complete() {
+                break;
+            }
+            let view = game.decision_view(&state).unwrap();
+            let action = view.actions().iter()
+                .position(|action| *action == PlayerAction::Call)
+                .or_else(|| view.actions().iter()
+                    .position(|action| *action == PlayerAction::Check))
+                .expect("three-way preflop call/check action");
+            state = game.apply_action(&state, action).unwrap();
+        }
+        assert!(state.betting.is_complete(), "three-way preflop must close");
+
+        while state.deal.board().len() < 3 {
+            state = game.sample_chance(&state, 0.0).unwrap().0;
+        }
+        assert_eq!(state.betting.current_player(), Some(2));
+        assert_eq!(state.betting.active_player_count(), 3);
+
+        let first_postflop = game.decision_view(&state).unwrap();
+        let check = first_postflop.actions().iter()
+            .position(|action| *action == PlayerAction::Check)
+            .expect("first postflop player can check");
+        let after_check = game.apply_action(&state, check).unwrap();
+        let target = game.decision_view(&after_check).unwrap().information_set;
+        assert_eq!(target.player, 0);
+
+        let mut store = InformationSetStore::new();
+        assert_eq!(
+            game.average_strategy_inclusion_probability_with_store(
+                &state, target, 0, &store,
+            ).unwrap(),
+            None,
+            "multiway postflop inclusion must remain unknown until an exact estimator is proven",
+        );
+
+        let stats = sample_lazy_traversal(
+            &TruncatedPostflopTraversal { game: &game },
+            &(state, false),
+            3,
+            0,
+            &mut store,
+            0x3A_7A,
+        ).unwrap();
+
+        assert_eq!(stats.average_strategy_skipped_information_sets, 1);
+        assert_eq!(stats.average_strategy_accumulated_information_sets, 0);
+        assert!(stats.updated_information_sets > 0,
+            "regret traversal must continue through the real three-player state");
+        assert!(store.current_strategy_if_present(target).is_some(),
+            "the target traverser's strategy state must still be initialized");
+    }
+
+    #[test]
     fn heads_up_postflop_second_actor_ht_average_is_unbiased() {
         const SAMPLES: u64 = 12_000;
         let mut config = NlheConfig::six_max_default();
