@@ -1,9 +1,8 @@
 //! NLHE adapter for the lazy external-sampling MCCFR engine.
 //!
-//! This first adapter milestone intentionally supports the preflop betting
-//! round and fold-to-one terminal states. It does not pretend that a completed
-//! multi-player betting round is a completed Hold'em hand: later streets and
-//! showdown settlement are rejected until their transitions are implemented.
+//! The adapter supports lazy dealing and betting across preflop, flop, turn,
+//! and river, plus fold-to-one terminal states. Showdown settlement remains
+//! intentionally unavailable until a proper hand evaluator is integrated.
 
 use crate::betting_round::{
     BettingRoundError, BettingRoundState, PlayerAction,
@@ -448,5 +447,47 @@ mod tests {
         assert_eq!(game.node(&state), Err(CfrTraversalError::InvalidGameState));
     }
 
+    #[test]
+    fn preflop_all_in_runs_out_board_without_creating_betting_rounds() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.starting_stack_bb = 1.2;
+        config.ante_bb = 0.6;
+        let (game, mut state) =
+            NlheMccfrGame::new(config, 0, &[], ExactVisibleBuckets).unwrap();
+
+        // Deal both players' hole cards before the short-stacked blind calls.
+        for _ in 0..4 {
+            state = game.sample_chance(&state, 0.37).unwrap().0;
+        }
+        let view = game.decision_view(&state).unwrap();
+        let call = view.actions().iter()
+            .position(|action| *action == PlayerAction::Call)
+            .unwrap();
+        state = game.apply_action(&state, call).unwrap();
+
+        assert!(state.betting.is_complete());
+        assert!(state.betting.players().iter().all(|player| player.all_in));
+        assert_eq!(game.node(&state).unwrap(), LazyMccfrNode::Chance);
+
+        // No player can act: burn cards and the board must run out entirely
+        // through chance transitions, without opening phantom betting rounds.
+        let mut transitions = 0;
+        while !state.deal.is_complete() {
+            assert_eq!(game.node(&state).unwrap(), LazyMccfrNode::Chance);
+            state = game.sample_chance(&state, 0.37).unwrap().0;
+            transitions += 1;
+            assert!(transitions <= 8);
+        }
+
+        assert_eq!(transitions, 8);
+        assert_eq!(state.deal.board().len(), 5);
+        assert_eq!(state.deal.burn_cards().len(), 3);
+        assert!(state.betting.is_complete());
+        assert_eq!(state.betting.current_player(), None);
+        // The next required milestone is a real showdown evaluator, not a
+        // fabricated terminal utility.
+        assert_eq!(game.node(&state), Err(CfrTraversalError::InvalidGameState));
+    }
 
 }
