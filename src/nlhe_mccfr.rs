@@ -1,0 +1,210 @@
+//! Information-safe decision views for NLHE MCCFR adapters.
+//!
+//! The hidden deal is deliberately not accepted here. A traversal adapter must
+//! construct one observation per acting player rather than expose the complete
+//! deal state to strategy code.
+
+use crate::betting_round::{BettingRoundError, BettingRoundState, PlayerAction};
+use crate::card::Card;
+use crate::information_set::InformationSetKey;
+use crate::nlhe::{PublicGameState, PublicStateError};
+use crate::street::Street;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NlheObservationError {
+    InvalidPlayer,
+    WrongActor,
+    InvalidPublicState(PublicStateError),
+    Betting(BettingRoundError),
+    InvalidBuckets,
+}
+
+impl From<PublicStateError> for NlheObservationError {
+    fn from(error: PublicStateError) -> Self { Self::InvalidPublicState(error) }
+}
+impl From<BettingRoundError> for NlheObservationError {
+    fn from(error: BettingRoundError) -> Self { Self::Betting(error) }
+}
+
+/// The complete information available to one player at one decision.
+/// There is no field for opponents' hole cards, burns, or undealt cards.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NlhePlayerObservation {
+    player: usize,
+    hole_cards: [Card; 2],
+    public: PublicGameState,
+}
+
+impl NlhePlayerObservation {
+    pub fn new(
+        player: usize,
+        hole_cards: [Card; 2],
+        public: PublicGameState,
+    ) -> Result<Self, NlheObservationError> {
+        public.validate()?;
+        if player >= public.players.len() { return Err(NlheObservationError::InvalidPlayer); }
+        if public.current_player != player { return Err(NlheObservationError::WrongActor); }
+        if public.board.contains(&hole_cards[0]) || public.board.contains(&hole_cards[1])
+            || hole_cards[0] == hole_cards[1]
+        {
+            return Err(NlheObservationError::InvalidBuckets);
+        }
+        Ok(Self { player, hole_cards, public })
+    }
+
+    pub fn player(&self) -> usize { self.player }
+    pub fn hole_cards(&self) -> [Card; 2] { self.hole_cards }
+    pub fn street(&self) -> Street { self.public.street }
+    pub fn board(&self) -> &[Card] { &self.public.board }
+    pub fn public_state(&self) -> &PublicGameState { &self.public }
+
+    /// Bucket IDs must be computed solely from this observation. In
+    /// particular, never derive them from a complete hidden deal state.
+    pub fn information_set_key(
+        &self,
+        private_hand_bucket: u32,
+        public_state_bucket: u32,
+        betting_history_bucket: u64,
+    ) -> InformationSetKey {
+        InformationSetKey {
+            player: self.player as u8,
+            street: self.public.street,
+            private_hand_bucket,
+            public_state_bucket,
+            betting_history_bucket,
+        }
+    }
+
+    /// Produce the ordered legal-action list used as the MCCFR action index.
+    /// Keep this ordering deterministic for a given abstract decision node.
+    pub fn decision_view(
+        &self,
+        betting: &BettingRoundState,
+        private_hand_bucket: u32,
+        public_state_bucket: u32,
+        betting_history_bucket: u64,
+    ) -> Result<NlheDecisionView, NlheObservationError> {
+        if betting.current_player() != Some(self.player) {
+            return Err(NlheObservationError::WrongActor);
+        }
+        let actions = betting.legal_actions()?;
+        if actions.is_empty() { return Err(NlheObservationError::Betting(BettingRoundError::NoActionAvailable)); }
+        Ok(NlheDecisionView {
+            player: self.player,
+            information_set: self.information_set_key(
+                private_hand_bucket, public_state_bucket, betting_history_bucket,
+            ),
+            actions,
+        })
+    }
+}
+
+/// A single MCCFR decision node's stable action-index mapping.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NlheDecisionView {
+    pub player: usize,
+    pub information_set: InformationSetKey,
+    actions: Vec<PlayerAction>,
+}
+
+impl NlheDecisionView {
+    pub fn action_count(&self) -> usize { self.actions.len() }
+    pub fn actions(&self) -> &[PlayerAction] { &self.actions }
+
+    pub fn action(&self, index: usize) -> Option<PlayerAction> {
+        self.actions.get(index).copied()
+    }
+
+    pub fn apply_index(
+        &self,
+        betting: &mut BettingRoundState,
+        index: usize,
+    ) -> Result<(), NlheObservationError> {
+        let action = self.action(index)
+            .ok_or(NlheObservationError::Betting(BettingRoundError::IllegalAction))?;
+        betting.apply_action(self.player, action)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nlhe::PublicPlayerState;
+    use crate::card::{Rank, Suit};
+
+    fn card(rank: Rank, suit: Suit) -> Card { Card::new(rank, suit) }
+
+    fn public_state() -> PublicGameState {
+        PublicGameState {
+            street: Street::Preflop,
+            board: vec![],
+            players: vec![
+                PublicPlayerState { stack_bb: 99.0, committed_this_street_bb: 1.0, total_committed_bb: 1.0, folded: false, all_in: false },
+                PublicPlayerState { stack_bb: 99.5, committed_this_street_bb: 0.5, total_committed_bb: 0.5, folded: false, all_in: false },
+            ],
+            button: 0,
+            current_player: 0,
+            pot_bb: 1.5,
+            current_bet_bb: 1.0,
+            min_raise_increment_bb: 1.0,
+            betting_history: vec![],
+        }
+    }
+
+    #[test]
+    fn observation_builds_private_key_and_ordered_action_view() {
+        let observation = NlhePlayerObservation::new(
+            0,
+            [card(Rank::Ace, Suit::Spades), card(Rank::King, Suit::Spades)],
+            public_state(),
+        ).unwrap();
+        let players = vec![
+            PublicPlayerState { stack_bb: 99.0, committed_this_street_bb: 1.0, total_committed_bb: 1.0, folded: false, all_in: false },
+            PublicPlayerState { stack_bb: 99.5, committed_this_street_bb: 0.5, total_committed_bb: 0.5, folded: false, all_in: false },
+        ];
+        let betting = BettingRoundState::new(players, 0, 0, 1.5, 1.0, 1.0).unwrap();
+        let view = observation.decision_view(&betting, 123, 456, 789).unwrap();
+        assert_eq!(view.player, 0);
+        assert_eq!(view.information_set.player, 0);
+        assert_eq!(view.information_set.private_hand_bucket, 123);
+        assert!(view.actions().contains(&PlayerAction::Fold));
+        assert!(view.actions().contains(&PlayerAction::Call));
+        assert!(view.action_count() > 0);
+    }
+
+    #[test]
+    fn observation_rejects_another_players_turn_and_board_collision() {
+        let hand = [card(Rank::Ace, Suit::Spades), card(Rank::King, Suit::Spades)];
+        let mut public = public_state();
+        public.current_player = 1;
+        assert_eq!(
+            NlhePlayerObservation::new(0, hand, public),
+            Err(NlheObservationError::WrongActor)
+        );
+
+        let mut public = public_state();
+        public.board = vec![hand[0], card(Rank::Two, Suit::Clubs), card(Rank::Three, Suit::Clubs)];
+        public.street = Street::Flop;
+        assert_eq!(
+            NlhePlayerObservation::new(0, hand, public),
+            Err(NlheObservationError::InvalidBuckets)
+        );
+    }
+
+    #[test]
+    fn indexed_action_applies_to_existing_betting_state() {
+        let observation = NlhePlayerObservation::new(
+            0,
+            [card(Rank::Ace, Suit::Spades), card(Rank::King, Suit::Spades)],
+            public_state(),
+        ).unwrap();
+        let players = public_state().players;
+        let mut betting = BettingRoundState::new(players, 0, 0, 1.5, 1.0, 1.0).unwrap();
+        let view = observation.decision_view(&betting, 1, 2, 3).unwrap();
+        let call_index = view.actions().iter().position(|action| *action == PlayerAction::Call).unwrap();
+        view.apply_index(&mut betting, call_index).unwrap();
+        assert_eq!(betting.players()[0].committed_this_street_bb, 1.0);
+        assert_eq!(betting.current_player(), Some(1));
+    }
+}
