@@ -320,7 +320,9 @@ mod tests {
         // External-path sampling does not provide an unbiased average-policy
         // weight for information sets that may be missed on other traversals.
         // Until a proper estimator is implemented, keep strategy sums untouched.
-        assert!(store.strategy_sum_snapshot().is_empty());
+        let strategy_sums = store.strategy_sum_snapshot();
+        assert!(!strategy_sums.is_empty());
+        assert!(strategy_sums.values().all(|sums| sums.iter().all(|value| *value == 0.0)));
     }
 
     #[test]
