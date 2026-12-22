@@ -2106,7 +2106,7 @@ mod tests {
 
         let target = game.decision_view(&state).unwrap();
         assert_eq!(target.player, 1);
-        let store = InformationSetStore::new();
+        let mut store = InformationSetStore::new();
 
         // With an uninitialized store, each opponent information set uses a
         // uniform policy. The exact joint event is the product of the two
