@@ -41,7 +41,7 @@ pub fn calculate_side_pots(
     let mut levels: Vec<f64> = players
         .iter()
         .map(|player| player.total_committed_bb)
-        .filter(|amount| *amount > EPSILON)
+        .filter(|amount| *amount > 0.0)
         .collect();
     levels.sort_by(f64::total_cmp);
     levels.dedup_by(|left, right| (*left - *right).abs() <= EPSILON);
@@ -54,7 +54,7 @@ pub fn calculate_side_pots(
             .iter()
             .enumerate()
             .filter_map(|(index, player)| {
-                (player.total_committed_bb + EPSILON >= level).then_some(index)
+                (player.total_committed_bb >= level).then_some(index)
             })
             .collect();
 
@@ -69,7 +69,7 @@ pub fn calculate_side_pots(
         }
 
         let amount_bb = (level - previous_level) * contributors.len() as f64;
-        if amount_bb > EPSILON {
+        if amount_bb > 0.0 {
             pots.push(SidePot {
                 amount_bb,
                 cap_bb: level,
@@ -166,6 +166,26 @@ mod tests {
             calculate_side_pots(&players),
             Err(SidePotError::NoEligiblePlayerForPot)
         );
+    }
+
+    
+    #[test]
+    fn preserves_tiny_positive_contributions() {
+        let players = [player(1e-10, false), player(1e-10, false)];
+        let pots = calculate_side_pots(&players).unwrap();
+        assert_eq!(pots.len(), 1);
+        assert!((pots[0].amount_bb - 2e-10).abs() < 1e-20);
+    }
+
+    #[test]
+    fn keeps_distinct_nearby_contribution_levels_separate() {
+        let players = [player(2e-10, false), player(1e-10, false)];
+        let pots = calculate_side_pots(&players).unwrap();
+        assert_eq!(pots.len(), 2);
+        assert!((pots[0].amount_bb - 2e-10).abs() < 1e-20);
+        assert!((pots[1].amount_bb - 1e-10).abs() < 1e-20);
+        assert_eq!(pots[0].eligible_players, vec![0, 1]);
+        assert_eq!(pots[1].eligible_players, vec![0]);
     }
 
     #[test]
