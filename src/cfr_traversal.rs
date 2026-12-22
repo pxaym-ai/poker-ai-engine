@@ -24,6 +24,8 @@ pub enum CfrTraversalError {
     InvalidDecisionPlayer,
     EmptyDecisionActions,
     InformationSetPlayerMismatch,
+    InvalidGameState,
+    InvalidGameTransition,
     InconsistentOwnReachInInformationSet,
     InformationSet(InformationSetError),
 }
