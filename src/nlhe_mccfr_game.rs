@@ -2234,6 +2234,44 @@ mod tests {
         }
     }
 
+    /// Bounds the exact inclusion oracle at the other target information set.
+    /// This preserves ordinary betting branches while avoiding expansion of a
+    /// disjoint target's downstream subtree when computing a single target's
+    /// inclusion probability.
+    struct ThreePlayerMultiTargetInclusionOracle<'a> {
+        game: &'a NlheMccfrGame<MultiwayExactBuckets>,
+        cutoff: crate::information_set::InformationSetKey,
+    }
+
+    impl LazyMccfrGame for ThreePlayerMultiTargetInclusionOracle<'_> {
+        type State = NlheMccfrState;
+
+        fn node(&self, state: &Self::State) -> Result<LazyMccfrNode, CfrTraversalError> {
+            match self.game.node(state)? {
+                LazyMccfrNode::Decision { information_set, .. }
+                    if information_set == self.cutoff =>
+                    Ok(LazyMccfrNode::Terminal { utilities: vec![0.0; 3] }),
+                node => Ok(node),
+            }
+        }
+
+        fn sample_chance(
+            &self,
+            state: &Self::State,
+            draw: f64,
+        ) -> Result<(Self::State, f64), CfrTraversalError> {
+            self.game.sample_chance(state, draw)
+        }
+
+        fn apply_action(
+            &self,
+            state: &Self::State,
+            action: usize,
+        ) -> Result<Self::State, CfrTraversalError> {
+            self.game.apply_action(state, action)
+        }
+    }
+
     #[test]
     fn three_player_multi_target_lazy_average_matches_exact_ht_oracle() {
         const ITERATIONS: u64 = 30_000;
@@ -2278,16 +2316,16 @@ mod tests {
             .expect("second opponent check");
         let after_bet = game.apply_action(&state, first_bet).unwrap();
         let second_after_bet = game.decision_view(&after_bet).unwrap();
-        let second_all_in = second_after_bet.actions().iter()
-            .position(|action| *action == PlayerAction::AllIn)
-            .expect("second opponent all-in response");
+        let second_call = second_after_bet.actions().iter()
+            .position(|action| *action == PlayerAction::Call)
+            .expect("second opponent can call the ordinary bet");
         let after_two_checks = game.apply_action(&after_check, second_check).unwrap();
         let target_a_view = game.decision_view(&after_two_checks).unwrap();
         assert_eq!(target_a_view.player, 1);
         let target_a = target_a_view.information_set;
 
-        let after_bet_all_in = game.apply_action(&after_bet, second_all_in).unwrap();
-        let target_b_view = game.decision_view(&after_bet_all_in).unwrap();
+        let after_bet_call = game.apply_action(&after_bet, second_call).unwrap();
+        let target_b_view = game.decision_view(&after_bet_call).unwrap();
         assert_eq!(target_b_view.player, 1);
         let target_b = target_b_view.information_set;
         assert_ne!(target_a, target_b);
@@ -2302,9 +2340,9 @@ mod tests {
         second_check_policy[second_check] = 1.0;
         store.add_regret_deltas(second_opponent.information_set, &second_check_policy).unwrap();
 
-        let mut second_all_in_policy = vec![0.0; second_after_bet.action_count()];
-        second_all_in_policy[second_all_in] = 1.0;
-        store.add_regret_deltas(second_after_bet.information_set, &second_all_in_policy).unwrap();
+        let mut second_call_policy = vec![0.0; second_after_bet.action_count()];
+        second_call_policy[second_call] = 1.0;
+        store.add_regret_deltas(second_after_bet.information_set, &second_call_policy).unwrap();
 
         let target_first_action = 0;
         let target_second_action = 1;
@@ -2321,11 +2359,19 @@ mod tests {
         let exact_target_b_strategy = store.current_strategy_if_present(target_b)
             .expect("seeded second target strategy");
 
-        let exact_inclusion_a = game.average_strategy_inclusion_probability_with_store(
-            &traversal_root, target_a, 1, &store,
+        let oracle_for_a = ThreePlayerMultiTargetInclusionOracle {
+            game: &game,
+            cutoff: target_b,
+        };
+        let exact_inclusion_a = crate::lazy_mccfr::exact_traversal_inclusion_probability(
+            &oracle_for_a, &traversal_root, 1, target_a, &store, true,
         ).unwrap().expect("exact first target inclusion");
-        let exact_inclusion_b = game.average_strategy_inclusion_probability_with_store(
-            &traversal_root, target_b, 1, &store,
+        let oracle_for_b = ThreePlayerMultiTargetInclusionOracle {
+            game: &game,
+            cutoff: target_a,
+        };
+        let exact_inclusion_b = crate::lazy_mccfr::exact_traversal_inclusion_probability(
+            &oracle_for_b, &traversal_root, 1, target_b, &store, true,
         ).unwrap().expect("exact second target inclusion");
         assert!((exact_inclusion_a - 0.25).abs() < 1e-12);
         assert!((exact_inclusion_b - 0.75).abs() < 1e-12);
@@ -2333,7 +2379,7 @@ mod tests {
         let traversal = ThreePlayerMultiTargetAverageTraversal {
             game: &game,
             second_response: second_after_bet.information_set,
-            second_action: second_all_in,
+            second_action: second_call,
             targets: [target_a, target_b],
         };
         let mut accumulated = 0_u64;
