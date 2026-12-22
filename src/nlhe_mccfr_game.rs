@@ -2177,15 +2177,15 @@ mod tests {
     /// Real three-player NLHE traversal used to validate the multiway
     /// Horvitz-Thompson average-strategy estimator. It stops after the
     /// all-in response on the non-target branch, and after the target
-    /// traverser's action on the target branch.
-    struct ThreePlayerMultiwayAverageTraversal<'a> {
+    /// traverser's action at either target information set.
+    struct ThreePlayerMultiTargetAverageTraversal<'a> {
         game: &'a NlheMccfrGame<MultiwayExactBuckets>,
-        all_in_response: crate::information_set::InformationSetKey,
-        all_in_action: usize,
-        target: crate::information_set::InformationSetKey,
+        second_response: crate::information_set::InformationSetKey,
+        second_action: usize,
+        targets: [crate::information_set::InformationSetKey; 2],
     }
 
-    impl LazyMccfrGame for ThreePlayerMultiwayAverageTraversal<'_> {
+    impl LazyMccfrGame for ThreePlayerMultiTargetAverageTraversal<'_> {
         type State = (NlheMccfrState, bool);
 
         fn node(&self, state: &Self::State) -> Result<LazyMccfrNode, CfrTraversalError> {
@@ -2213,9 +2213,9 @@ mod tests {
             let next = self.game.apply_action(&state.0, action)?;
             let stop = match before {
                 LazyMccfrNode::Decision { information_set, .. }
-                    if information_set == self.target => true,
+                    if self.targets.contains(&information_set) => true,
                 LazyMccfrNode::Decision { information_set, .. }
-                    if information_set == self.all_in_response && action == self.all_in_action => true,
+                    if information_set == self.second_response && action == self.second_action => true,
                 _ => false,
             };
             Ok((next, stop))
@@ -2235,7 +2235,7 @@ mod tests {
     }
 
     #[test]
-    fn three_player_multiway_lazy_average_matches_exact_ht_oracle() {
+    fn three_player_multi_target_lazy_average_matches_exact_ht_oracle() {
         const ITERATIONS: u64 = 30_000;
         let mut config = NlheConfig::six_max_default();
         config.player_count = 3;
@@ -2278,13 +2278,19 @@ mod tests {
             .expect("second opponent check");
         let after_bet = game.apply_action(&state, first_bet).unwrap();
         let second_after_bet = game.decision_view(&after_bet).unwrap();
-        let second_all_in = second_after_bet.actions().iter()
-            .position(|action| *action == PlayerAction::AllIn)
-            .expect("second opponent all-in response");
+        let second_call = second_after_bet.actions().iter()
+            .position(|action| *action == PlayerAction::Call)
+            .expect("second opponent call response");
         let after_two_checks = game.apply_action(&after_check, second_check).unwrap();
-        let target_view = game.decision_view(&after_two_checks).unwrap();
-        assert_eq!(target_view.player, 1);
-        let target = target_view.information_set;
+        let target_a_view = game.decision_view(&after_two_checks).unwrap();
+        assert_eq!(target_a_view.player, 1);
+        let target_a = target_a_view.information_set;
+
+        let after_bet_call = game.apply_action(&after_bet, second_call).unwrap();
+        let target_b_view = game.decision_view(&after_bet_call).unwrap();
+        assert_eq!(target_b_view.player, 1);
+        let target_b = target_b_view.information_set;
+        assert_ne!(target_a, target_b);
 
         let mut store = InformationSetStore::new();
         let mut first_policy = vec![0.0; first_opponent.action_count()];
@@ -2296,29 +2302,39 @@ mod tests {
         second_check_policy[second_check] = 1.0;
         store.add_regret_deltas(second_opponent.information_set, &second_check_policy).unwrap();
 
-        let mut second_all_in_policy = vec![0.0; second_after_bet.action_count()];
-        second_all_in_policy[second_all_in] = 1.0;
-        store.add_regret_deltas(second_after_bet.information_set, &second_all_in_policy).unwrap();
+        let mut second_call_policy = vec![0.0; second_after_bet.action_count()];
+        second_call_policy[second_call] = 1.0;
+        store.add_regret_deltas(second_after_bet.information_set, &second_call_policy).unwrap();
 
         let target_first_action = 0;
         let target_second_action = 1;
-        let mut target_regrets = vec![0.0; target_view.action_count()];
-        target_regrets[target_first_action] = 1.0;
-        target_regrets[target_second_action] = 3.0;
-        store.add_regret_deltas(target, &target_regrets).unwrap();
-        let exact_target_strategy = store.current_strategy_if_present(target)
-            .expect("seeded target strategy");
+        let mut target_a_regrets = vec![0.0; target_a_view.action_count()];
+        target_a_regrets[target_first_action] = 1.0;
+        target_a_regrets[target_second_action] = 3.0;
+        store.add_regret_deltas(target_a, &target_a_regrets).unwrap();
+        let mut target_b_regrets = vec![0.0; target_b_view.action_count()];
+        target_b_regrets[target_first_action] = 3.0;
+        target_b_regrets[target_second_action] = 1.0;
+        store.add_regret_deltas(target_b, &target_b_regrets).unwrap();
+        let exact_target_a_strategy = store.current_strategy_if_present(target_a)
+            .expect("seeded first target strategy");
+        let exact_target_b_strategy = store.current_strategy_if_present(target_b)
+            .expect("seeded second target strategy");
 
-        let exact_inclusion = game.average_strategy_inclusion_probability_with_store(
-            &traversal_root, target, 1, &store,
-        ).unwrap().expect("exact multiway target inclusion");
-        assert!((exact_inclusion - 0.25).abs() < 1e-12);
+        let exact_inclusion_a = game.average_strategy_inclusion_probability_with_store(
+            &traversal_root, target_a, 1, &store,
+        ).unwrap().expect("exact first target inclusion");
+        let exact_inclusion_b = game.average_strategy_inclusion_probability_with_store(
+            &traversal_root, target_b, 1, &store,
+        ).unwrap().expect("exact second target inclusion");
+        assert!((exact_inclusion_a - 0.25).abs() < 1e-12);
+        assert!((exact_inclusion_b - 0.75).abs() < 1e-12);
 
-        let traversal = ThreePlayerMultiwayAverageTraversal {
+        let traversal = ThreePlayerMultiTargetAverageTraversal {
             game: &game,
-            all_in_response: second_after_bet.information_set,
-            all_in_action: second_all_in,
-            target,
+            second_response: second_after_bet.information_set,
+            second_action: second_call,
+            targets: [target_a, target_b],
         };
         let mut accumulated = 0_u64;
         for seed in 1..=ITERATIONS {
@@ -2328,23 +2344,24 @@ mod tests {
             assert_eq!(stats.average_strategy_skipped_information_sets, 0);
             accumulated += stats.average_strategy_accumulated_information_sets;
         }
-        let expected_hits = (ITERATIONS as f64 * exact_inclusion).round() as u64;
-        let hit_tolerance = (expected_hits as f64 * 0.03).ceil() as u64;
-        assert!(
-            accumulated.abs_diff(expected_hits) <= hit_tolerance,
-            "observed target hits {accumulated}, expected approximately {expected_hits} from inclusion probability {exact_inclusion}"
-        );
+        assert_eq!(accumulated, ITERATIONS,
+            "exactly one of the two disjoint target information sets should be reached per traversal");
 
         let observed = store.strategy_sum_snapshot();
-        let target_sum = observed.get(&target).expect("multiway target average sum");
-        for action in 0..target_view.action_count() {
-            let expected = exact_target_strategy[action] * ITERATIONS as f64;
-            let tolerance = expected.abs().max(1.0) * 0.03;
-            assert!(
-                (target_sum[action] - expected).abs() < tolerance,
-                "action {action}: observed HT sum {}, exact full-information expectation {}, tolerance {}",
-                target_sum[action], expected, tolerance,
-            );
+        for (target, strategy, action_count) in [
+            (target_a, &exact_target_a_strategy, target_a_view.action_count()),
+            (target_b, &exact_target_b_strategy, target_b_view.action_count()),
+        ] {
+            let target_sum = observed.get(&target).expect("multiway target average sum");
+            for action in 0..action_count {
+                let expected = strategy[action] * ITERATIONS as f64;
+                let tolerance = expected.abs().max(1.0) * 0.03;
+                assert!(
+                    (target_sum[action] - expected).abs() < tolerance,
+                    "target {:?}, action {action}: observed HT sum {}, exact full-information expectation {}, tolerance {}",
+                    target, target_sum[action], expected, tolerance,
+                );
+            }
         }
     }
 
