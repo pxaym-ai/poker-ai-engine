@@ -299,18 +299,69 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
         Ok(next)
     }
 
-    // Average-strategy inclusion probabilities require accounting for all
-    // chance-card combinations that map into an information-set bucket.
-    // This first adapter does not claim that probability; regret traversal is
-    // enabled while average-strategy accumulation is explicitly reported as
-    // skipped by Lazy MCCFR until a bucket-aware estimator is implemented.
+    // Exact preflop support: when the traverser is the root's first actor,
+    // no opponent action has been sampled before this decision. Its inclusion
+    // event is therefore exactly the event that its two-card hand maps to the
+    // requested private-hand bucket. Enumerating unordered available-card
+    // pairs gives the union probability without sampling or approximation.
+    // Later positions and postflop streets remain disabled until their
+    // overlapping action/chance histories can be counted exactly.
     fn average_strategy_inclusion_probability(
         &self,
-        _root: &Self::State,
-        _information_set: crate::information_set::InformationSetKey,
-        _traverser: usize,
+        root: &Self::State,
+        information_set: crate::information_set::InformationSetKey,
+        traverser: usize,
     ) -> Result<Option<f64>, CfrTraversalError> {
-        Ok(None)
+        if information_set.player as usize != traverser
+            || information_set.street != Street::Preflop
+            || root.betting.current_player() != Some(traverser)
+            || !root.betting_history.is_empty()
+            || !root.deal.is_initial()
+        {
+            return Ok(None);
+        }
+
+        let available = root.deal.available_cards();
+        if available.len() < 2 {
+            return Err(CfrTraversalError::InvalidGameState);
+        }
+
+        let public = PublicGameState {
+            street: Street::Preflop,
+            board: Vec::new(),
+            players: root.betting.players().to_vec(),
+            button: root.betting.button(),
+            current_player: traverser,
+            pot_bb: root.betting.pot_bb(),
+            current_bet_bb: root.betting.current_bet_bb(),
+            min_raise_increment_bb: root.betting.min_raise_increment_bb(),
+            betting_history: Vec::new(),
+        };
+
+        let mut matching_pairs = 0_u64;
+        let mut total_pairs = 0_u64;
+        for first in 0..available.len() {
+            for second in (first + 1)..available.len() {
+                total_pairs += 1;
+                let observation = NlhePlayerObservation::new(
+                    traverser,
+                    [available[first], available[second]],
+                    public.clone(),
+                ).map_err(|_| CfrTraversalError::InvalidGameState)?;
+                let view = observation.abstracted_decision_view(
+                    &root.betting,
+                    &self.abstraction,
+                ).map_err(|_| CfrTraversalError::InvalidGameState)?;
+                if view.information_set == information_set {
+                    matching_pairs += 1;
+                }
+            }
+        }
+
+        if matching_pairs == 0 {
+            return Ok(None);
+        }
+        Ok(Some(matching_pairs as f64 / total_pairs as f64))
     }
 }
 
@@ -338,6 +389,54 @@ mod tests {
         let mut config = NlheConfig::six_max_default();
         config.player_count = 2;
         NlheMccfrGame::new(config, 0, &[], ExactVisibleBuckets).unwrap()
+    }
+
+    #[test]
+    fn first_preflop_actor_uses_exact_unordered_hand_bucket_probability() {
+        let (game, root) = game();
+        let mut dealt = root.clone();
+        for draw in [0.0, 0.0, 0.0, 0.0] {
+            dealt = game.sample_chance(&dealt, draw).unwrap().0;
+        }
+        let target = game.decision_view(&dealt).unwrap().information_set;
+
+        let probability = game.average_strategy_inclusion_probability(
+            &root,
+            target,
+            0,
+        ).unwrap();
+        assert!((probability.unwrap() - 1.0 / 1326.0).abs() < 1e-12);
+    }
+
+    struct AllHandsSameBucket;
+
+    impl NlheInformationSetAbstraction for AllHandsSameBucket {
+        fn private_hand_bucket(&self, _observation: &NlhePlayerObservation) -> u32 { 0 }
+        fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+            (observation.public_state().pot_bb * 100.0).round() as u32
+        }
+        fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64 {
+            observation.public_state().betting_history.len() as u64
+        }
+    }
+
+    #[test]
+    fn first_preflop_actor_exact_probability_sums_all_hands_in_bucket() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        let (game, root) = NlheMccfrGame::new(config, 0, &[], AllHandsSameBucket).unwrap();
+        let mut dealt = root.clone();
+        for draw in [0.0, 0.0, 0.0, 0.0] {
+            dealt = game.sample_chance(&dealt, draw).unwrap().0;
+        }
+        let target = game.decision_view(&dealt).unwrap().information_set;
+
+        let probability = game.average_strategy_inclusion_probability(
+            &root,
+            target,
+            0,
+        ).unwrap();
+        assert!((probability.unwrap() - 1.0).abs() < 1e-12);
     }
 
     #[test]
