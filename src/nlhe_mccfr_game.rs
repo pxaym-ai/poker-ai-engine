@@ -768,6 +768,38 @@ mod tests {
         fn postflop_heads_up_second_actor_information_set_is_unique(&self) -> bool { true }
     }
 
+    struct LossyMultiActionBuckets;
+
+    impl NlheInformationSetAbstraction for LossyMultiActionBuckets {
+        fn private_hand_bucket(&self, _observation: &NlhePlayerObservation) -> u32 { 0 }
+        fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+            (observation.public_state().pot_bb * 100.0).round() as u32
+        }
+        fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64 {
+            let mut hash = 1_469_598_103_934_665_603_u64;
+            for event in &observation.public_state().betting_history {
+                let action = match event.action {
+                    BettingActionKind::Fold => 1_u64,
+                    BettingActionKind::Check => 2,
+                    BettingActionKind::Call => 3,
+                    BettingActionKind::Bet => 4,
+                    BettingActionKind::Raise => 5,
+                    BettingActionKind::AllIn => 6,
+                };
+                for value in [
+                    event.player as u64,
+                    action,
+                    (event.amount_to_bb * 1_000.0).round() as i64 as u64,
+                ] {
+                    hash ^= value;
+                    hash = hash.wrapping_mul(1_099_511_628_211);
+                }
+            }
+            hash
+        }
+        // A lossy fingerprint cannot certify exact information-set identity.
+    }
+
     struct MultiActionExactBuckets;
 
     impl NlheInformationSetAbstraction for MultiActionExactBuckets {
@@ -1823,7 +1855,7 @@ mod tests {
         config.player_count = 2;
         config.starting_stack_bb = 2.0;
         let (game, mut root) =
-            NlheMccfrGame::new(config, 0, &[], MultiActionExactBuckets).unwrap();
+            NlheMccfrGame::new(config, 0, &[], LossyMultiActionBuckets).unwrap();
 
         for draw in [0.0, 0.0, 0.0, 0.0] {
             root = game.sample_chance(&root, draw).unwrap().0;
@@ -1862,7 +1894,7 @@ mod tests {
         config.player_count = 2;
         config.starting_stack_bb = 10.0;
         let (game, mut root) =
-            NlheMccfrGame::new(config, 0, &[], MultiActionExactBuckets).unwrap();
+            NlheMccfrGame::new(config, 0, &[], LossyMultiActionBuckets).unwrap();
 
         // Build a genuine heads-up flop state with the opponent acting first.
         for draw in [0.0, 0.0, 0.0, 0.0] {
