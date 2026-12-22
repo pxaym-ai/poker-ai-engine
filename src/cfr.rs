@@ -17,6 +17,8 @@ pub enum CfrError {
     InvalidReachProbability,
     InvalidUtility,
     InvalidIterationWeight,
+    StrategyAccumulatorOverflow,
+    InvalidStrategyAccumulator,
 }
 
 impl CfrNode {
@@ -89,9 +91,17 @@ impl CfrNode {
         {
             return Err(CfrError::InvalidUtility);
         }
-        for (sum, probability) in self.strategy_sum.iter_mut().zip(strategy) {
-            *sum += weight * probability;
+        let next: Vec<f64> = self.strategy_sum.iter()
+            .zip(strategy)
+            .map(|(sum, probability)| sum + weight * probability)
+            .collect();
+        let total: f64 = next.iter().sum();
+        if next.iter().any(|value| !value.is_finite() || *value < 0.0)
+            || !total.is_finite()
+        {
+            return Err(CfrError::StrategyAccumulatorOverflow);
         }
+        self.strategy_sum.copy_from_slice(&next);
         Ok(())
     }
 
@@ -153,15 +163,38 @@ impl CfrNode {
         Ok(())
     }
 
-    /// Return the normalized average strategy accumulated so far.
-    /// Before any accumulation, falls back to the current regret-matched strategy.
-    pub fn average_strategy(&self) -> Vec<f64> {
-        let total: f64 = self.strategy_sum.iter().sum();
-        if total > 0.0 && total.is_finite() {
-            self.strategy_sum.iter().map(|weight| weight / total).collect()
-        } else {
-            self.current_strategy()
+    /// Return a normalized average strategy only when valid accumulation
+    /// exists. Corrupt or overflowing accumulators are reported, never
+    /// mistaken for an unvisited node.
+    pub fn try_average_strategy(&self) -> Result<Option<Vec<f64>>, CfrError> {
+        if self.strategy_sum.iter().any(|value| !value.is_finite() || *value < 0.0) {
+            return Err(CfrError::InvalidStrategyAccumulator);
         }
+        let total: f64 = self.strategy_sum.iter().sum();
+        if !total.is_finite() {
+            return Err(CfrError::InvalidStrategyAccumulator);
+        }
+        if total == 0.0 {
+            return Ok(None);
+        }
+        let strategy: Vec<f64> = self.strategy_sum.iter()
+            .map(|weight| weight / total)
+            .collect();
+        let normalized_total: f64 = strategy.iter().sum();
+        if strategy.iter().any(|value| !value.is_finite() || *value < 0.0)
+            || !normalized_total.is_finite()
+            || (normalized_total - 1.0).abs() > 1e-9
+        {
+            return Err(CfrError::InvalidStrategyAccumulator);
+        }
+        Ok(Some(strategy))
+    }
+
+    /// Legacy convenience API. Decision code should use try_average_strategy
+    /// so missing and invalid accumulation stay distinct.
+    pub fn average_strategy(&self) -> Vec<f64> {
+        self.try_average_strategy().ok().flatten()
+            .unwrap_or_else(|| self.current_strategy())
     }
 
     /// Discount cumulative regrets and average-strategy weights by a finite,
@@ -244,4 +277,25 @@ mod tests {
         assert_eq!(node.update_regrets(&[f64::NAN, 0.0], 0.0), Err(CfrError::InvalidUtility));
         assert_eq!(node.discount(-1.0), Err(CfrError::InvalidIterationWeight));
     }
+    #[test]
+    fn average_strategy_accumulation_is_atomic_when_total_would_overflow() {
+        let mut node = CfrNode::new(2).unwrap();
+        node.accumulate_strategy_distribution(&[1.0, 0.0], 1.0e308).unwrap();
+        let before = node.strategy_sum().to_vec();
+        assert_eq!(
+            node.accumulate_strategy_distribution(&[0.0, 1.0], 1.0e308),
+            Err(CfrError::StrategyAccumulatorOverflow),
+        );
+        assert_eq!(node.strategy_sum(), before.as_slice());
+        assert_eq!(node.try_average_strategy().unwrap(), Some(vec![1.0, 0.0]));
+    }
+
+    #[test]
+    fn checked_average_strategy_distinguishes_unaccumulated_nodes() {
+        let mut node = CfrNode::new(2).unwrap();
+        assert_eq!(node.try_average_strategy(), Ok(None));
+        node.accumulate_strategy_distribution(&[0.25, 0.75], 4.0).unwrap();
+        assert_eq!(node.try_average_strategy().unwrap(), Some(vec![0.25, 0.75]));
+    }
+
 }
