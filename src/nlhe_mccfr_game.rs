@@ -1,0 +1,356 @@
+//! NLHE adapter for the lazy external-sampling MCCFR engine.
+//!
+//! This first adapter milestone intentionally supports the preflop betting
+//! round and fold-to-one terminal states. It does not pretend that a completed
+//! multi-player betting round is a completed Hold'em hand: later streets and
+//! showdown settlement are rejected until their transitions are implemented.
+
+use crate::betting_round::{
+    BettingActionKind, BettingRoundError, BettingRoundState, PlayerAction,
+};
+use crate::cfr_traversal::CfrTraversalError;
+use crate::hand_setup::{initialize_hand, HandSetupError};
+use crate::lazy_mccfr::{LazyMccfrGame, LazyMccfrNode};
+use crate::nlhe::{
+    NlheConfig, NlheLazyDealError, NlheLazyDealState, NlheDealPhase,
+    PublicGameState, BettingEvent,
+};
+use crate::nlhe_mccfr::{
+    NlheInformationSetAbstraction, NlheObservationError, NlhePlayerObservation,
+};
+use crate::card::Card;
+use crate::street::Street;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NlheMccfrInitError {
+    HandSetup(HandSetupError),
+    Deal(NlheLazyDealError),
+    Betting(BettingRoundError),
+    NoPreflopActor,
+}
+
+impl From<HandSetupError> for NlheMccfrInitError {
+    fn from(error: HandSetupError) -> Self { Self::HandSetup(error) }
+}
+impl From<NlheLazyDealError> for NlheMccfrInitError {
+    fn from(error: NlheLazyDealError) -> Self { Self::Deal(error) }
+}
+impl From<BettingRoundError> for NlheMccfrInitError {
+    fn from(error: BettingRoundError) -> Self { Self::Betting(error) }
+}
+
+/// Hidden game state used only by the adapter. Strategy abstractions receive
+/// NlhePlayerObservation, never this structure or its deal state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NlheMccfrState {
+    deal: NlheLazyDealState,
+    betting: BettingRoundState,
+    betting_history: Vec<BettingEvent>,
+}
+
+impl NlheMccfrState {
+    pub fn deal_phase(&self) -> NlheDealPhase { self.deal.phase() }
+    pub fn betting(&self) -> &BettingRoundState { &self.betting }
+    pub fn public_betting_history(&self) -> &[BettingEvent] { &self.betting_history }
+}
+
+/// Preflop NLHE game adapter. The abstraction is deliberately generic and
+/// receives only player-scoped observations.
+pub struct NlheMccfrGame<A: NlheInformationSetAbstraction> {
+    abstraction: A,
+    player_count: usize,
+}
+
+impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
+    pub fn new(
+        config: NlheConfig,
+        button: usize,
+        known_cards: &[Card],
+        abstraction: A,
+    ) -> Result<(Self, NlheMccfrState), NlheMccfrInitError> {
+        let initialized = initialize_hand(config, button)?;
+        let first_actor = initialized.positions.preflop_first_to_act
+            .ok_or(NlheMccfrInitError::NoPreflopActor)?;
+        let betting = BettingRoundState::new(
+            initialized.players,
+            initialized.positions.button,
+            first_actor,
+            initialized.pot_bb,
+            initialized.current_bet_bb,
+            initialized.min_raise_increment_bb,
+        )?;
+        let deal = NlheLazyDealState::new(config.player_count, known_cards)?;
+        let state = NlheMccfrState {
+            deal,
+            betting,
+            betting_history: Vec::new(),
+        };
+        Ok((Self { abstraction, player_count: config.player_count }, state))
+    }
+
+    fn observation(
+        &self,
+        state: &NlheMccfrState,
+    ) -> Result<NlhePlayerObservation, CfrTraversalError> {
+        let player = state.betting.current_player()
+            .ok_or(CfrTraversalError::InvalidGameState)?;
+        let hole_cards = state.deal.hole_cards_for(player)
+            .ok_or(CfrTraversalError::InvalidGameState)?;
+        let public = PublicGameState {
+            street: Street::Preflop,
+            board: state.deal.board().to_vec(),
+            players: state.betting.players().to_vec(),
+            button: state.betting.button(),
+            current_player: player,
+            pot_bb: state.betting.pot_bb(),
+            current_bet_bb: state.betting.current_bet_bb(),
+            min_raise_increment_bb: state.betting.min_raise_increment_bb(),
+            betting_history: state.betting_history.clone(),
+        };
+        NlhePlayerObservation::new(player, hole_cards, public)
+            .map_err(|_| CfrTraversalError::InvalidGameState)
+    }
+
+    fn decision_view(
+        &self,
+        state: &NlheMccfrState,
+    ) -> Result<crate::nlhe_mccfr::NlheDecisionView, CfrTraversalError> {
+        let observation = self.observation(state)?;
+        observation.abstracted_decision_view(&state.betting, &self.abstraction)
+            .map_err(|_| CfrTraversalError::InvalidGameState)
+    }
+
+    fn fold_terminal_utility(&self, state: &NlheMccfrState) -> Result<Vec<f64>, CfrTraversalError> {
+        let active: Vec<usize> = state.betting.players().iter().enumerate()
+            .filter_map(|(index, player)| (!player.folded).then_some(index))
+            .collect();
+        if active.len() != 1 {
+            return Err(CfrTraversalError::InvalidGameState);
+        }
+        let total_pot: f64 = state.betting.players().iter()
+            .map(|player| player.total_committed_bb)
+            .sum();
+        if !total_pot.is_finite() {
+            return Err(CfrTraversalError::InvalidTerminalUtilities);
+        }
+        Ok(state.betting.players().iter().enumerate().map(|(index, player)| {
+            if index == active[0] {
+                total_pot - player.total_committed_bb
+            } else {
+                -player.total_committed_bb
+            }
+        }).collect())
+    }
+}
+
+impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
+    type State = NlheMccfrState;
+
+    fn node(&self, state: &Self::State) -> Result<LazyMccfrNode, CfrTraversalError> {
+        if state.betting.active_player_count() == 1 {
+            return Ok(LazyMccfrNode::Terminal {
+                utilities: self.fold_terminal_utility(state)?,
+            });
+        }
+
+        match state.deal.phase() {
+            NlheDealPhase::HoleCards => Ok(LazyMccfrNode::Chance),
+            NlheDealPhase::BurnFlop if !state.betting.is_complete() => {
+                let view = self.decision_view(state)?;
+                Ok(LazyMccfrNode::Decision {
+                    player: view.player,
+                    information_set: view.information_set,
+                    action_count: view.action_count(),
+                })
+            }
+            // A live hand reaching the end of preflop betting must advance
+            // through flop/turn/river betting; silently treating it as terminal
+            // would train against fabricated zero utility.
+            _ => Err(CfrTraversalError::InvalidGameState),
+        }
+    }
+
+    fn sample_chance(
+        &self,
+        state: &Self::State,
+        draw: f64,
+    ) -> Result<(Self::State, f64), CfrTraversalError> {
+        if state.deal.phase() != NlheDealPhase::HoleCards {
+            return Err(CfrTraversalError::InvalidGameTransition);
+        }
+        let (deal, probability) = state.deal.draw_next(draw)
+            .map_err(|_| CfrTraversalError::InvalidChanceOutcomes)?;
+        let mut next = state.clone();
+        next.deal = deal;
+        Ok((next, probability))
+    }
+
+    fn apply_action(
+        &self,
+        state: &Self::State,
+        action: usize,
+    ) -> Result<Self::State, CfrTraversalError> {
+        if state.deal.phase() != NlheDealPhase::BurnFlop || state.betting.is_complete() {
+            return Err(CfrTraversalError::InvalidGameTransition);
+        }
+        let view = self.decision_view(state)?;
+        let selected = view.action(action)
+            .ok_or(CfrTraversalError::InvalidGameTransition)?;
+        let actor = view.player;
+        let mut next = state.clone();
+        view.apply_index(&mut next.betting, action)
+            .map_err(|_| CfrTraversalError::InvalidGameTransition)?;
+        let action_kind = match selected {
+            PlayerAction::Fold => BettingActionKind::Fold,
+            PlayerAction::Check => BettingActionKind::Check,
+            PlayerAction::Call => BettingActionKind::Call,
+            PlayerAction::BetTo(_) => BettingActionKind::Bet,
+            PlayerAction::RaiseTo(_) => BettingActionKind::Raise,
+            PlayerAction::AllIn => BettingActionKind::AllIn,
+        };
+        next.betting_history.push(BettingEvent {
+            player: actor as u8,
+            action: action_kind,
+            amount_to_bb: next.betting.players()[actor].committed_this_street_bb,
+        });
+        Ok(next)
+    }
+
+    // Average-strategy inclusion probabilities require accounting for all
+    // chance-card combinations that map into an information-set bucket.
+    // This first adapter does not claim that probability; regret traversal is
+    // enabled while average-strategy accumulation is explicitly reported as
+    // skipped by Lazy MCCFR until a bucket-aware estimator is implemented.
+    fn average_strategy_inclusion_probability(
+        &self,
+        _root: &Self::State,
+        _information_set: crate::information_set::InformationSetKey,
+        _traverser: usize,
+    ) -> Result<Option<f64>, CfrTraversalError> {
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::information_set::InformationSetKey;
+
+    struct ExactVisibleBuckets;
+
+    impl NlheInformationSetAbstraction for ExactVisibleBuckets {
+        fn private_hand_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+            let cards = observation.hole_cards();
+            (cards[0].id().min(cards[1].id()) as u32) * 52
+                + cards[0].id().max(cards[1].id()) as u32
+        }
+        fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+            (observation.public_state().pot_bb * 100.0).round() as u32
+        }
+        fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64 {
+            observation.public_state().betting_history.len() as u64
+        }
+    }
+
+    fn game() -> (NlheMccfrGame<ExactVisibleBuckets>, NlheMccfrState) {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        NlheMccfrGame::new(config, 0, &[], ExactVisibleBuckets).unwrap()
+    }
+
+    #[test]
+    fn hole_cards_are_sampled_one_at_a_time_before_preflop_decision() {
+        let (game, mut state) = game();
+        for _ in 0..4 {
+            assert_eq!(game.node(&state).unwrap(), LazyMccfrNode::Chance);
+            let (next, probability) = game.sample_chance(&state, 0.37).unwrap();
+            assert!((probability - 1.0 / state.deal.remaining_cards() as f64).abs() < 1e-12);
+            state = next;
+        }
+        match game.node(&state).unwrap() {
+            LazyMccfrNode::Decision { player, action_count, .. } => {
+                assert_eq!(player, 0);
+                assert!(action_count >= 2);
+            }
+            other => panic!("expected preflop decision, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn fold_to_one_produces_zero_sum_chip_utility() {
+        let (game, mut state) = game();
+        for _ in 0..4 {
+            state = game.sample_chance(&state, 0.37).unwrap().0;
+        }
+        let view = game.decision_view(&state).unwrap();
+        let fold = view.actions().iter().position(|action| *action == PlayerAction::Fold).unwrap();
+        state = game.apply_action(&state, fold).unwrap();
+        match game.node(&state).unwrap() {
+            LazyMccfrNode::Terminal { utilities } => {
+                assert_eq!(utilities.len(), 2);
+                assert!((utilities.iter().sum::<f64>()).abs() < 1e-9);
+                assert!((utilities[0] + 0.5).abs() < 1e-9);
+                assert!((utilities[1] - 0.5).abs() < 1e-9);
+            }
+            other => panic!("expected fold terminal, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn live_multiway_end_of_preflop_is_not_misreported_as_terminal() {
+        let (game, mut state) = game();
+        for _ in 0..4 {
+            state = game.sample_chance(&state, 0.37).unwrap().0;
+        }
+        // Small blind calls; the big blind then checks. The hand is live and
+        // must not be assigned a fabricated terminal utility.
+        let view = game.decision_view(&state).unwrap();
+        let call = view.actions().iter().position(|action| *action == PlayerAction::Call).unwrap();
+        state = game.apply_action(&state, call).unwrap();
+        let view = game.decision_view(&state).unwrap();
+        let check = view.actions().iter().position(|action| *action == PlayerAction::Check).unwrap();
+        state = game.apply_action(&state, check).unwrap();
+        assert_eq!(game.node(&state), Err(CfrTraversalError::InvalidGameState));
+    }
+
+    #[test]
+    fn information_set_is_owned_by_current_actor() {
+        let (game, mut state) = game();
+        for _ in 0..4 {
+            state = game.sample_chance(&state, 0.37).unwrap().0;
+        }
+        if let LazyMccfrNode::Decision { player, information_set, .. } = game.node(&state).unwrap() {
+            assert_eq!(information_set.player as usize, player);
+            assert_eq!(player, 0);
+        } else {
+            panic!("expected decision");
+        }
+    }
+
+    #[test]
+    fn adapter_does_not_expose_opponent_hole_cards_through_observation() {
+        let (game, mut state) = game();
+        for _ in 0..4 {
+            state = game.sample_chance(&state, 0.37).unwrap().0;
+        }
+        let observation = game.observation(&state).unwrap();
+        assert!(state.deal.hole_cards_for(1).is_some());
+        // The observation has only one fixed-size private hand; no opponent
+        // cards or complete deal object can be reached through its API.
+        assert_eq!(observation.hole_cards().len(), 2);
+        assert_eq!(observation.player(), 0);
+    }
+
+    #[test]
+    fn lazy_solver_can_train_fold_terminal_paths_but_reports_skipped_average() {
+        use crate::lazy_mccfr::LazyMccfrSolver;
+        let (game, root) = game();
+        let mut solver = LazyMccfrSolver::new(game, root, 2, 1234).unwrap();
+        let stats = solver.step().unwrap();
+        assert_eq!(stats.sampled_utilities.len(), 2);
+        assert!(stats.visited_states > 0);
+        // No average policy is claimed until the chance-bucket inclusion
+        // probability estimator is implemented.
+        assert!(stats.average_strategy_skipped_information_sets > 0);
+    }
+}
