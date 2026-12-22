@@ -2072,9 +2072,12 @@ mod tests {
             state = game.sample_chance(&state, 0.0).unwrap().0;
         }
 
-        // Pass through two distinct sampled opponent decisions before the
-        // target. This is precisely where multiplying path probabilities
-        // would be unsafe without proving the joint sample-assignment event.
+        // Keep the traversal root before either opponent is sampled. The
+        // target information set is identified after two distinct opponent
+        // decisions, but its inclusion probability must be computed from this
+        // earlier root rather than from the target state itself (where it
+        // would trivially be one).
+        let traversal_root = state.clone();
         for expected_player in [2_usize, 0_usize] {
             let view = game.decision_view(&state).unwrap();
             assert_eq!(view.player, expected_player);
@@ -2089,7 +2092,7 @@ mod tests {
         let store = InformationSetStore::new();
         assert_eq!(
             game.average_strategy_inclusion_probability_with_store(
-                &state, target.information_set, 1, &store,
+                &traversal_root, target.information_set, 1, &store,
             ).unwrap(),
             None,
             "multiway target after two distinct opponent samples must stay unsupported until joint inclusion is enumerated exactly",
