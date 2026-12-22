@@ -67,6 +67,12 @@ pub struct LazyTraversalStats {
     pub utility: Vec<f64>,
     pub visited_states: u64,
     pub updated_information_sets: u64,
+    /// Information sets whose average strategy was accumulated with a
+    /// caller-supplied inclusion probability.
+    pub average_strategy_accumulated_information_sets: u64,
+    /// Information sets visited without an inclusion probability. Their
+    /// regret updates still occur, but their average strategy is omitted.
+    pub average_strategy_skipped_information_sets: u64,
 }
 
 /// Run one external-sampling traversal for a single traverser. This is the
@@ -93,6 +99,8 @@ pub fn sample_lazy_traversal<G: LazyMccfrGame>(
     let mut averaged_information_sets = HashSet::new();
     let mut regret_deltas: HashMap<InformationSetKey, Vec<f64>> = HashMap::new();
     let mut visited_states = 0;
+    let mut average_strategy_accumulated_information_sets = 0;
+    let mut average_strategy_skipped_information_sets = 0;
     let utility = walk(
         game,
         root,
@@ -106,6 +114,8 @@ pub fn sample_lazy_traversal<G: LazyMccfrGame>(
         1.0,
         &mut regret_deltas,
         &mut visited_states,
+        &mut average_strategy_accumulated_information_sets,
+        &mut average_strategy_skipped_information_sets,
     )?;
 
     let updated_information_sets = regret_deltas.len() as u64;
@@ -118,6 +128,8 @@ pub fn sample_lazy_traversal<G: LazyMccfrGame>(
         utility,
         visited_states,
         updated_information_sets,
+        average_strategy_accumulated_information_sets,
+        average_strategy_skipped_information_sets,
     })
 }
 
@@ -135,6 +147,8 @@ fn walk<G: LazyMccfrGame>(
     own_reach: f64,
     regret_deltas: &mut HashMap<InformationSetKey, Vec<f64>>,
     visited_states: &mut u64,
+    average_strategy_accumulated_information_sets: &mut u64,
+    average_strategy_skipped_information_sets: &mut u64,
 ) -> Result<Vec<f64>, CfrTraversalError> {
     *visited_states += 1;
     match game.node(state)? {
@@ -152,6 +166,7 @@ fn walk<G: LazyMccfrGame>(
             walk(
                 game, &child, player_count, traverser, store, rng,
                 sampled_actions, averaged_information_sets, root, own_reach, regret_deltas, visited_states,
+                average_strategy_accumulated_information_sets, average_strategy_skipped_information_sets,
             )
         }
         LazyMccfrNode::Decision { player, information_set, action_count } => {
@@ -169,9 +184,8 @@ fn walk<G: LazyMccfrGame>(
                 .map_err(CfrTraversalError::InformationSet)?;
             if player == traverser {
                 if averaged_information_sets.insert(information_set) {
-                    if let Some(inclusion_probability) =
-                        game.average_strategy_inclusion_probability(root, information_set, traverser)?
-                    {
+                    match game.average_strategy_inclusion_probability(root, information_set, traverser)? {
+                    Some(inclusion_probability) => {
                         if !inclusion_probability.is_finite()
                             || inclusion_probability <= 0.0
                             || inclusion_probability > 1.0
@@ -183,6 +197,11 @@ fn walk<G: LazyMccfrGame>(
                             &strategy,
                             own_reach / inclusion_probability,
                         ).map_err(CfrTraversalError::InformationSet)?;
+                        *average_strategy_accumulated_information_sets += 1;
+                    }
+                    None => {
+                        *average_strategy_skipped_information_sets += 1;
+                    }
                     }
                 }
 
@@ -193,6 +212,7 @@ fn walk<G: LazyMccfrGame>(
                         game, &child, player_count, traverser, store, rng,
                         sampled_actions, averaged_information_sets, root,
                         own_reach * strategy[action], regret_deltas, visited_states,
+                        average_strategy_accumulated_information_sets, average_strategy_skipped_information_sets,
                     )?);
                 }
 
@@ -225,6 +245,7 @@ fn walk<G: LazyMccfrGame>(
                 walk(
                     game, &child, player_count, traverser, store, rng,
                     sampled_actions, averaged_information_sets, root, own_reach, regret_deltas, visited_states,
+                    average_strategy_accumulated_information_sets, average_strategy_skipped_information_sets,
                 )
             }
         }
@@ -237,6 +258,8 @@ pub struct LazyMccfrIterationStats {
     pub iteration: u64,
     pub visited_states: u64,
     pub updated_information_sets: u64,
+    pub average_strategy_accumulated_information_sets: u64,
+    pub average_strategy_skipped_information_sets: u64,
     pub sampled_utilities: Vec<Vec<f64>>,
 }
 
@@ -266,6 +289,8 @@ impl<G: LazyMccfrGame> LazyMccfrSolver<G> {
     pub fn step(&mut self) -> Result<LazyMccfrIterationStats, CfrTraversalError> {
         let mut visited_states = 0;
         let mut updated_information_sets = 0;
+        let mut average_strategy_accumulated_information_sets = 0;
+        let mut average_strategy_skipped_information_sets = 0;
         let mut sampled_utilities = Vec::with_capacity(self.player_count);
         for traverser in 0..self.player_count {
             let pass_seed = self.seed
@@ -277,11 +302,16 @@ impl<G: LazyMccfrGame> LazyMccfrSolver<G> {
             )?;
             visited_states += stats.visited_states;
             updated_information_sets += stats.updated_information_sets;
+            average_strategy_accumulated_information_sets += stats.average_strategy_accumulated_information_sets;
+            average_strategy_skipped_information_sets += stats.average_strategy_skipped_information_sets;
             sampled_utilities.push(stats.utility);
         }
         self.iteration += 1;
         Ok(LazyMccfrIterationStats {
-            iteration: self.iteration, visited_states, updated_information_sets, sampled_utilities,
+            iteration: self.iteration, visited_states, updated_information_sets,
+            average_strategy_accumulated_information_sets,
+            average_strategy_skipped_information_sets,
+            sampled_utilities,
         })
     }
 }
