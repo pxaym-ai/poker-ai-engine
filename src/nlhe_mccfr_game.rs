@@ -2136,18 +2136,29 @@ mod tests {
         let second_check = second_opponent.actions().iter()
             .position(|action| *action == PlayerAction::Check).unwrap();
 
-        // The first opponent samples check with probability 1/4 and one
-        // alternate action with probability 3/4. The second opponent is
-        // restricted to check. The target history therefore has an exact
-        // joint inclusion probability of 1/4 in this real three-way NLHE
-        // adapter path (not merely a deterministic probability-one case).
+        // The first opponent checks with probability 1/4 and bets with
+        // probability 3/4. If that opponent bets, force the next opponent
+        // to fold; if they check, force the next opponent to check. This
+        // keeps the exact enumeration finite while testing a genuinely
+        // non-uniform real-NLHE joint event.
+        let first_bet = first_opponent.actions().iter()
+            .position(|action| *action == PlayerAction::Bet)
+            .expect("first opponent has a bet action");
         let mut first_policy = vec![0.0; first_opponent.action_count()];
-        let first_alternative = (0..first_opponent.action_count())
-            .find(|index| *index != first_check)
-            .expect("first opponent has an alternative action");
         first_policy[first_check] = 1.0;
-        first_policy[first_alternative] = 3.0;
+        first_policy[first_bet] = 3.0;
         store.add_regret_deltas(first_opponent.information_set, &first_policy).unwrap();
+
+        let after_first_bet = game.apply_action(&traversal_root, first_bet).unwrap();
+        let second_after_bet = game.decision_view(&after_first_bet).unwrap();
+        assert_eq!(second_after_bet.player, 0);
+        let second_fold = second_after_bet.actions().iter()
+            .position(|action| *action == PlayerAction::Fold)
+            .expect("second opponent can fold to the bet");
+        let mut second_fold_policy = vec![0.0; second_after_bet.action_count()];
+        second_fold_policy[second_fold] = 1.0;
+        store.add_regret_deltas(second_after_bet.information_set, &second_fold_policy).unwrap();
+
         let mut second_policy = vec![0.0; second_opponent.action_count()];
         second_policy[second_check] = 1.0;
         store.add_regret_deltas(second_opponent.information_set, &second_policy).unwrap();
