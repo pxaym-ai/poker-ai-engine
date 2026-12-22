@@ -788,4 +788,109 @@ mod tests {
         assert_eq!(stats.visited_states, 5);
     }
 
+
+
+    struct ThreePlayerBranchAverageGame;
+
+    impl LazyMccfrGame for ThreePlayerBranchAverageGame {
+        type State = u8;
+
+        fn node(&self, state: &u8) -> Result<LazyMccfrNode, CfrTraversalError> {
+            Ok(match state {
+                0 => LazyMccfrNode::Chance,
+                1 => LazyMccfrNode::Decision {
+                    player: 0,
+                    information_set: key(0, 210),
+                    action_count: 2,
+                },
+                2 => LazyMccfrNode::Decision {
+                    player: 1,
+                    information_set: key(1, 211),
+                    action_count: 2,
+                },
+                3 => LazyMccfrNode::Decision {
+                    player: 2,
+                    information_set: key(2, 212),
+                    action_count: 2,
+                },
+                4 | 5 => LazyMccfrNode::Terminal { utilities: vec![0.0, 0.0, 0.0] },
+                _ => return Err(CfrTraversalError::InvalidDecisionPlayer),
+            })
+        }
+
+        fn sample_chance(&self, _: &u8, draw: f64) -> Result<(u8, f64), CfrTraversalError> {
+            if draw < 0.2 {
+                Ok((1, 0.2))
+            } else if draw < 0.5 {
+                Ok((2, 0.3))
+            } else {
+                Ok((3, 0.5))
+            }
+        }
+
+        fn apply_action(&self, _: &u8, action: usize) -> Result<u8, CfrTraversalError> {
+            match action {
+                0 => Ok(4),
+                1 => Ok(5),
+                _ => Err(CfrTraversalError::EmptyDecisionActions),
+            }
+        }
+
+        fn average_strategy_inclusion_probability(
+            &self,
+            _: &u8,
+            information_set: InformationSetKey,
+            traverser: usize,
+        ) -> Result<Option<f64>, CfrTraversalError> {
+            let expected = match (traverser, information_set) {
+                (0, info) if info == key(0, 210) => 0.2,
+                (1, info) if info == key(1, 211) => 0.3,
+                (2, info) if info == key(2, 212) => 0.5,
+                _ => return Ok(None),
+            };
+            Ok(Some(expected))
+        }
+    }
+
+    #[test]
+    fn three_player_average_strategy_ht_matches_exact_full_tree_for_every_traverser() {
+        let game = ThreePlayerBranchAverageGame;
+        let iterations = 20_000_u64;
+        let cases = [
+            (0, key(0, 210)),
+            (1, key(1, 211)),
+            (2, key(2, 212)),
+        ];
+
+        for (traverser, information_set) in cases {
+            let mut sampled = InformationSetStore::new();
+            for seed in 1..=iterations {
+                sample_lazy_traversal(
+                    &game,
+                    &0,
+                    3,
+                    traverser,
+                    &mut sampled,
+                    seed.wrapping_add((traverser as u64) * 100_000),
+                ).unwrap();
+            }
+
+            let observed = sampled.strategy_sum_snapshot()
+                .get(&information_set)
+                .unwrap_or_else(|| panic!("missing average strategy for traverser {traverser}"));
+            let expected = iterations as f64 * 0.5;
+
+            // In the exact full tree, each player's own information set is
+            // visited with own-reach weight 1.0. In sampled traversal, its
+            // branch is included with probability p, so HT contributes 1/p
+            // when selected. The expected average-strategy sum must agree.
+            for (action, value) in observed.iter().enumerate() {
+                assert!(
+                    (value - expected).abs() / expected < 0.04,
+                    "traverser {traverser}, action {action}: observed {value}, expected {expected}"
+                );
+            }
+        }
+    }
+
 }
