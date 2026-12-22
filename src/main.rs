@@ -23,6 +23,7 @@ mod nlhe_mccfr_game;
 mod betting_round;
 mod hand_setup;
 mod side_pot;
+mod showdown;
 
 use card::{Card, Rank, Suit};
 use evaluator::evaluate;
