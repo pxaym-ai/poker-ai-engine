@@ -176,7 +176,7 @@ fn walk<G: LazyMccfrGame>(
                             || inclusion_probability <= 0.0
                             || inclusion_probability > 1.0
                         {
-                            return Err(CfrTraversalError::InvalidChanceOutcomes);
+                            return Err(CfrTraversalError::InvalidAverageStrategyInclusionProbability);
                         }
                         store.accumulate_strategy_distribution(
                             information_set,
@@ -892,6 +892,52 @@ mod tests {
                 );
             }
         }
+    }
+
+
+
+    #[test]
+    fn lazy_traversal_rejects_invalid_average_strategy_inclusion_probability() {
+        struct InvalidAverageProbability;
+        impl LazyMccfrGame for InvalidAverageProbability {
+            type State = u8;
+
+            fn node(&self, state: &u8) -> Result<LazyMccfrNode, CfrTraversalError> {
+                Ok(match state {
+                    0 => LazyMccfrNode::Decision {
+                        player: 0,
+                        information_set: key(0, 220),
+                        action_count: 2,
+                    },
+                    _ => LazyMccfrNode::Terminal { utilities: vec![0.0, 0.0] },
+                })
+            }
+
+            fn sample_chance(&self, _: &u8, _: f64) -> Result<(u8, f64), CfrTraversalError> {
+                Err(CfrTraversalError::InvalidChanceOutcomes)
+            }
+
+            fn apply_action(&self, _: &u8, _: usize) -> Result<u8, CfrTraversalError> {
+                Ok(1)
+            }
+
+            fn average_strategy_inclusion_probability(
+                &self,
+                _: &u8,
+                _: InformationSetKey,
+                _: usize,
+            ) -> Result<Option<f64>, CfrTraversalError> {
+                Ok(Some(0.0))
+            }
+        }
+
+        let mut store = InformationSetStore::new();
+        assert_eq!(
+            sample_lazy_traversal(&InvalidAverageProbability, &0, 2, 0, &mut store, 42),
+            Err(CfrTraversalError::InvalidAverageStrategyInclusionProbability)
+        );
+        assert!(store.strategy_sum_snapshot().values()
+            .all(|sums| sums.iter().all(|value| *value == 0.0)));
     }
 
 }
