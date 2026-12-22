@@ -375,8 +375,13 @@ mod tests {
             ],
         };
         let mut exact_store = InformationSetStore::new();
+        // Keep CFR+'s cumulative regrets positive so its clamp does not alter
+        // the raw one-iteration increment being compared with vanilla MCCFR.
+        exact_store.add_regret_deltas(info, &[10.0, 10.0]).unwrap();
         traverse_cfr(&exact_tree, 2, 0, &mut exact_store).unwrap();
-        let exact = exact_store.regret_sum_snapshot().get(&info).unwrap().clone();
+        let exact_snapshot = exact_store.regret_sum_snapshot();
+        let exact = exact_snapshot.get(&info).unwrap()
+            .iter().map(|value| value - 10.0).collect::<Vec<_>>();
 
         let samples = 20_000usize;
         let mut sampled_sum = vec![0.0; 2];
