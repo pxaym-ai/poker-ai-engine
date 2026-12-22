@@ -259,6 +259,14 @@ pub trait NlheInformationSetAbstraction {
     fn postflop_heads_up_multi_action_information_set_union_is_exact(&self) -> bool {
         false
     }
+
+    /// Opt in when the information-set key preserves exact public-history
+    /// identity and the adapter can enumerate every within-street opponent
+    /// sample assignment. This enables exact joint inclusion probabilities
+    /// for multiway postflop targets; chance nodes remain unsupported.
+    fn postflop_multiway_information_set_union_is_exact(&self) -> bool {
+        false
+    }
 }
 
 /// A single MCCFR decision node's stable action-index mapping.
