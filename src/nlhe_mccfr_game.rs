@@ -2136,32 +2136,23 @@ mod tests {
         let second_check = second_opponent.actions().iter()
             .position(|action| *action == PlayerAction::Check).unwrap();
 
-        // Give both opponents distinct, non-uniform regret-matched policies.
-        // The exact probability must use each sampled information set's
-        // current policy, not assume uniform or multiply unrelated path
-        // probabilities.
-        let first_other = (0..first_opponent.action_count())
-            .find(|index| *index != first_check).unwrap();
-        let mut first_regrets = vec![0.0; first_opponent.action_count()];
-        first_regrets[first_check] = 3.0;
-        first_regrets[first_other] = 1.0;
-        store.add_regret_deltas(first_opponent.information_set, &first_regrets).unwrap();
-        let second_other = (0..second_opponent.action_count())
-            .find(|index| *index != second_check).unwrap();
-        let mut second_regrets = vec![0.0; second_opponent.action_count()];
-        second_regrets[second_check] = 4.0;
-        second_regrets[second_other] = 1.0;
-        store.add_regret_deltas(second_opponent.information_set, &second_regrets).unwrap();
-        let first_policy = store.current_strategy_if_present(first_opponent.information_set).unwrap();
-        let second_policy = store.current_strategy_if_present(second_opponent.information_set).unwrap();
-        let expected = first_policy[first_check] * second_policy[second_check];
+        // Restrict each sampled opponent to its check action. This leaves
+        // one exact joint assignment and isolates the real NLHE adapter's
+        // multiway information-set identity and traversal wiring. The
+        // synthetic LazyMccfr tests separately cover non-uniform joint
+        // probabilities and correlated sample reuse.
+        let mut first_policy = vec![0.0; first_opponent.action_count()];
+        first_policy[first_check] = 1.0;
+        store.add_regret_deltas(first_opponent.information_set, &first_policy).unwrap();
+        let mut second_policy = vec![0.0; second_opponent.action_count()];
+        second_policy[second_check] = 1.0;
+        store.add_regret_deltas(second_opponent.information_set, &second_policy).unwrap();
 
         let actual = game.average_strategy_inclusion_probability_with_store(
             &traversal_root, target.information_set, 1, &store,
         ).unwrap().expect("exact multiway joint inclusion probability");
-        assert!((actual - expected).abs() < 1e-12,
-            "joint inclusion probability {actual}, expected {expected}");
-        assert!(actual > 0.0 && actual <= 1.0);
+        assert!((actual - 1.0).abs() < 1e-12,
+            "joint inclusion probability {actual}, expected 1.0");
     }
 
 }
