@@ -1234,19 +1234,22 @@ mod tests {
 
                 let snapshot = store.strategy_sum_snapshot();
                 let observed_hit = first_action == 0 || second_action == 0;
-                match snapshot.get(&target) {
-                    Some(values) => {
-                        assert!(observed_hit, "target cannot be visited when both histories miss");
-                        // Union inclusion probability is 1 - (1/2 * 1/2) = 3/4.
-                        // The information set is accumulated once, with
-                        // own-reach 1/2 and local action probability 1/2.
-                        assert!((values[0] - 1.0 / 3.0).abs() < 1e-12);
-                        assert!((values[1] - 1.0 / 3.0).abs() < 1e-12);
-                        for action in 0..2 {
-                            exact_expectation[action] += 0.25 * values[action];
-                        }
-                    }
-                    None => assert!(!observed_hit, "a hit history must visit the target"),
+                let values = snapshot.get(&target)
+                    .expect("target information set was pre-registered");
+                // A pre-registered information set remains in the snapshot
+                // even when the traversal misses it; in that case its
+                // strategy sum must remain exactly zero.
+                if observed_hit {
+                    // Union inclusion probability is 1 - (1/2 * 1/2) = 3/4.
+                    // The information set is accumulated once, with
+                    // own-reach 1/2 and local action probability 1/2.
+                    assert!((values[0] - 1.0 / 3.0).abs() < 1e-12);
+                    assert!((values[1] - 1.0 / 3.0).abs() < 1e-12);
+                } else {
+                    assert_eq!(values, &[0.0, 0.0]);
+                }
+                for action in 0..2 {
+                    exact_expectation[action] += 0.25 * values[action];
                 }
             }
         }
