@@ -1333,7 +1333,9 @@ mod tests {
 
         fn node(&self, state: &Self::State) -> Result<LazyMccfrNode, CfrTraversalError> {
             if state.1 {
-                return Ok(LazyMccfrNode::Terminal { utilities: vec![0.0, 0.0] });
+                return Ok(LazyMccfrNode::Terminal {
+                    utilities: vec![0.0; state.0.betting.players().len()],
+                });
             }
             self.game.node(&state.0)
         }
