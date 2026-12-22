@@ -570,9 +570,9 @@ mod tests {
             assert!((probability - 1.0 / (52 - transitions) as f64).abs() < 1e-12);
             state = next;
             transitions += 1;
-            assert!(transitions <= 23);
+            assert!(transitions <= 20);
         }
-        assert_eq!(transitions, 23);
+        assert_eq!(transitions, 20);
         assert_eq!(state.phase(), NlheDealPhase::Complete);
         assert_eq!(state.board().len(), 5);
         assert_eq!(state.burn_cards().len(), 3);
@@ -584,8 +584,8 @@ mod tests {
         dealt.extend_from_slice(state.burn_cards());
         dealt.sort_by_key(Card::id);
         dealt.dedup();
-        assert_eq!(dealt.len(), 23);
-        assert_eq!(state.remaining_cards(), 29);
+        assert_eq!(dealt.len(), 20);
+        assert_eq!(state.remaining_cards(), 32);
         assert_eq!(state.draw_next(0.5), Err(NlheLazyDealError::AlreadyComplete));
     }
 
