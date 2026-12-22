@@ -156,7 +156,10 @@ fn enumerate_inclusion_outcomes<G: LazyMccfrGame>(
             if ignore_chance_nodes { Ok(Some(outcomes)) } else { Ok(None) }
         }
         LazyMccfrNode::Decision { player, information_set, action_count } => {
-            if player >= 9 || action_count == 0 {
+            if player >= 9 {
+                return Err(CfrTraversalError::InvalidDecisionPlayer);
+            }
+            if action_count == 0 {
                 return Err(CfrTraversalError::EmptyDecisionActions);
             }
             if information_set.player as usize != player {
@@ -2195,6 +2198,25 @@ mod tests {
         ];
         let mut total_probability = 0.0_f64;
         let mut exact_expected_strategy_sum = [0.0_f64; 2];
+
+        // Independently enumerate the full sampled traversal. The first
+        // opponent sample selects one branch; a second, distinct opponent
+        // information set is sampled on that branch. The union probability
+        // must be 0.5*0.25 + 0.5*0.40 = 0.325.
+        let mut oracle_store = InformationSetStore::new();
+        oracle_store.add_regret_deltas(first_opponent, &[1.0, 1.0]).unwrap();
+        oracle_store.add_regret_deltas(second_opponent, &[1.0, 3.0]).unwrap();
+        oracle_store.add_regret_deltas(third_opponent, &[2.0, 3.0]).unwrap();
+        let enumerated = exact_traversal_inclusion_probability(
+            &BranchedThreeOpponentSamplingAverageGame,
+            &0,
+            0,
+            target,
+            &oracle_store,
+            false,
+        ).unwrap().unwrap();
+        assert!((enumerated - 0.325).abs() < 1e-12,
+            "enumerated union probability {enumerated}, expected 0.325");
 
         for (first_action, second_action, probability, hit) in outcomes {
             let mut store = InformationSetStore::new();
