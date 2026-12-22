@@ -1026,5 +1026,53 @@ mod tests {
             other => panic!("expected all-in showdown terminal, got {:?}", other),
         }
     }
+    #[test]
+    fn lazy_mccfr_traversal_reaches_real_all_in_showdown_and_accumulates_average_strategy() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        // Antes consume each player's remaining stack after the blinds are
+        // posted. The small blind can only fold or call; calling puts both
+        // players all-in, so the traversal must run the board out to showdown.
+        config.starting_stack_bb = 1.2;
+        config.ante_bb = 0.6;
+        let (game, root) =
+            NlheMccfrGame::new(config, 0, &[], AllHandsSameBucket).unwrap();
+
+        let mut store = InformationSetStore::new();
+        let stats = sample_lazy_traversal(
+            &game,
+            &root,
+            2,
+            0,
+            &mut store,
+            0xA11_1A,
+        ).unwrap();
+
+        // Four private-card chance transitions, one traverser decision,
+        // then fold-terminal and call -> eight burn/board chance transitions
+        // -> real showdown terminal. No postflop betting nodes are possible
+        // because both players are all-in after the call.
+        assert_eq!(stats.visited_states, 15);
+        assert_eq!(stats.average_strategy_accumulated_information_sets, 1);
+        assert_eq!(stats.average_strategy_skipped_information_sets, 0);
+        assert_eq!(stats.updated_information_sets, 1);
+        assert_eq!(stats.utility.len(), 2);
+        assert!(stats.utility.iter().all(|value| value.is_finite()));
+        assert!((stats.utility.iter().sum::<f64>()).abs() < 1e-9);
+
+        let sums = store.strategy_sum_snapshot();
+        let root_key = sums.keys()
+            .find(|key| key.player == 0
+                && key.street == Street::Preflop
+                && key.public_state_bucket == (2.3_f64 * 100.0).round() as u32
+                && key.betting_history_bucket == 0)
+            .copied()
+            .expect("root preflop information set must receive average weight");
+        let strategy_sum = &sums[&root_key];
+        assert_eq!(strategy_sum.len(), 2);
+        assert!((strategy_sum[0] - 0.5).abs() < 1e-12);
+        assert!((strategy_sum[1] - 0.5).abs() < 1e-12);
+        assert!((strategy_sum.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+    }
 
 }
