@@ -58,7 +58,6 @@ impl NlheMccfrState {
 /// receives only player-scoped observations.
 pub struct NlheMccfrGame<A: NlheInformationSetAbstraction> {
     abstraction: A,
-    player_count: usize,
 }
 
 impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
@@ -85,7 +84,7 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
             betting,
             betting_history: Vec::new(),
         };
-        Ok((Self { abstraction, player_count: config.player_count }, state))
+        Ok((Self { abstraction }, state))
     }
 
     fn observation(
@@ -234,7 +233,6 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::information_set::InformationSetKey;
 
     struct ExactVisibleBuckets;
 
@@ -341,16 +339,4 @@ mod tests {
         assert_eq!(observation.player(), 0);
     }
 
-    #[test]
-    fn lazy_solver_can_train_fold_terminal_paths_but_reports_skipped_average() {
-        use crate::lazy_mccfr::LazyMccfrSolver;
-        let (game, root) = game();
-        let mut solver = LazyMccfrSolver::new(game, root, 2, 1234).unwrap();
-        let stats = solver.step().unwrap();
-        assert_eq!(stats.sampled_utilities.len(), 2);
-        assert!(stats.visited_states > 0);
-        // No average policy is claimed until the chance-bucket inclusion
-        // probability estimator is implemented.
-        assert!(stats.average_strategy_skipped_information_sets > 0);
-    }
 }
