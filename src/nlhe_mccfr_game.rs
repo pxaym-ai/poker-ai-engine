@@ -671,7 +671,6 @@ mod tests {
         fn preflop_first_actor_information_set_is_root_only(&self) -> bool { true }
         fn preflop_private_hand_bucket_is_order_invariant(&self) -> bool { true }
         fn preflop_heads_up_second_actor_information_set_is_unique(&self) -> bool { true }
-        fn postflop_heads_up_second_actor_information_set_is_unique(&self) -> bool { true }
     }
 
     #[test]
@@ -732,6 +731,7 @@ mod tests {
         fn preflop_first_actor_information_set_is_root_only(&self) -> bool { true }
         fn preflop_private_hand_bucket_is_order_invariant(&self) -> bool { true }
         fn preflop_heads_up_second_actor_information_set_is_unique(&self) -> bool { true }
+        fn postflop_heads_up_second_actor_information_set_is_unique(&self) -> bool { true }
     }
 
     /// Keep this test focused on the preflop estimator: after the traverser's
