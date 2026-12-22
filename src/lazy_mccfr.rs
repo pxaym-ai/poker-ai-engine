@@ -721,4 +721,71 @@ mod tests {
         }
     }
 
+
+    struct SharedOpponentHistoryGame {
+        sampled_opponent_actions: std::cell::RefCell<Vec<(u8, usize)>>,
+    }
+
+    impl LazyMccfrGame for SharedOpponentHistoryGame {
+        type State = u8;
+
+        fn node(&self, state: &u8) -> Result<LazyMccfrNode, CfrTraversalError> {
+            Ok(match state {
+                0 => LazyMccfrNode::Decision {
+                    player: 0,
+                    information_set: key(0, 204),
+                    action_count: 2,
+                },
+                1 | 2 => LazyMccfrNode::Decision {
+                    player: 1,
+                    information_set: key(1, 205),
+                    action_count: 2,
+                },
+                3 | 4 => LazyMccfrNode::Terminal { utilities: vec![0.0, 0.0] },
+                _ => return Err(CfrTraversalError::InvalidDecisionPlayer),
+            })
+        }
+
+        fn sample_chance(&self, _: &u8, _: f64) -> Result<(u8, f64), CfrTraversalError> {
+            Err(CfrTraversalError::InvalidChanceOutcomes)
+        }
+
+        fn apply_action(&self, state: &u8, action: usize) -> Result<u8, CfrTraversalError> {
+            match (*state, action) {
+                (0, 0) => Ok(1),
+                (0, 1) => Ok(2),
+                (1 | 2, 0) => {
+                    self.sampled_opponent_actions.borrow_mut().push((*state, action));
+                    Ok(3)
+                }
+                (1 | 2, 1) => {
+                    self.sampled_opponent_actions.borrow_mut().push((*state, action));
+                    Ok(4)
+                }
+                _ => Err(CfrTraversalError::EmptyDecisionActions),
+            }
+        }
+    }
+
+    #[test]
+    fn shared_opponent_information_set_reuses_one_sampled_action_across_histories() {
+        let game = SharedOpponentHistoryGame {
+            sampled_opponent_actions: std::cell::RefCell::new(Vec::new()),
+        };
+        let mut store = InformationSetStore::new();
+        let stats = sample_lazy_traversal(&game, &0, 2, 0, &mut store, 98765).unwrap();
+
+        let observed = game.sampled_opponent_actions.borrow();
+        assert_eq!(observed.len(), 2);
+        assert_eq!(observed[0].0, 1);
+        assert_eq!(observed[1].0, 2);
+        assert_eq!(
+            observed[0].1,
+            observed[1].1,
+            "the same opponent information set must reuse its sampled action"
+        );
+        assert_eq!(stats.updated_information_sets, 1);
+        assert_eq!(stats.visited_states, 5);
+    }
+
 }
