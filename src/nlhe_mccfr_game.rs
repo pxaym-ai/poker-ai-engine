@@ -1311,6 +1311,97 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn heads_up_turn_and_river_second_actor_inclusion_is_exact_and_unbiased() {
+        const SAMPLES: u64 = 6_000;
+        for (target_street, expected_board_len) in
+            [(Street::Turn, 4_usize), (Street::River, 5_usize)]
+        {
+            let mut config = NlheConfig::six_max_default();
+            config.player_count = 2;
+            let (game, mut root) =
+                NlheMccfrGame::new(config, 0, &[], TraversalMergedBuckets).unwrap();
+
+            for draw in [0.0, 0.0, 0.0, 0.0] {
+                root = game.sample_chance(&root, draw).unwrap().0;
+            }
+            let preflop = game.decision_view(&root).unwrap();
+            let call = preflop.actions().iter()
+                .position(|action| *action == PlayerAction::Call).unwrap();
+            root = game.apply_action(&root, call).unwrap();
+            let big_blind = game.decision_view(&root).unwrap();
+            let check = big_blind.actions().iter()
+                .position(|action| *action == PlayerAction::Check).unwrap();
+            root = game.apply_action(&root, check).unwrap();
+            for draw in [0.0, 0.0, 0.0, 0.0] {
+                root = game.sample_chance(&root, draw).unwrap().0;
+            }
+
+            // Close the flop betting round, then deal the turn.
+            for _ in 0..2 {
+                let view = game.decision_view(&root).unwrap();
+                let check = view.actions().iter()
+                    .position(|action| *action == PlayerAction::Check).unwrap();
+                root = game.apply_action(&root, check).unwrap();
+            }
+            for draw in [0.0, 0.0] {
+                root = game.sample_chance(&root, draw).unwrap().0;
+            }
+
+            if target_street == Street::River {
+                // Close the turn betting round and deal the river.
+                for _ in 0..2 {
+                    let view = game.decision_view(&root).unwrap();
+                    let check = view.actions().iter()
+                        .position(|action| *action == PlayerAction::Check).unwrap();
+                    root = game.apply_action(&root, check).unwrap();
+                }
+                for draw in [0.0, 0.0] {
+                    root = game.sample_chance(&root, draw).unwrap().0;
+                }
+            }
+
+            assert_eq!(root.deal.board().len(), expected_board_len);
+            assert_eq!(root.betting.current_player(), Some(1));
+
+            let opponent_view = game.decision_view(&root).unwrap();
+            let check_index = opponent_view.actions().iter()
+                .position(|action| *action == PlayerAction::Check).unwrap();
+            let mut store = InformationSetStore::new();
+            let mut regrets = vec![0.0; opponent_view.action_count()];
+            regrets[check_index] = 1.0;
+            let other = (0..regrets.len())
+                .find(|index| *index != check_index).unwrap();
+            regrets[other] = 3.0;
+            store.add_regret_deltas(opponent_view.information_set, &regrets).unwrap();
+
+            let after_check = game.apply_action(&root, check_index).unwrap();
+            let target = game.decision_view(&after_check).unwrap().information_set;
+            assert_eq!(target.player, 0);
+            assert_eq!(target.street, target_street);
+            let exact_probability = game.average_strategy_inclusion_probability_with_store(
+                &root, target, 0, &store,
+            ).unwrap().unwrap();
+            assert!((exact_probability - 0.25).abs() < 1e-12);
+
+            let traversal = TruncatedPostflopTraversal { game: &game };
+            for seed in 1..=SAMPLES {
+                let stats = sample_lazy_traversal(
+                    &traversal, &(root.clone(), false), 2, 0, &mut store, seed,
+                ).unwrap();
+                assert_eq!(stats.average_strategy_skipped_information_sets, 0);
+            }
+
+            let sums = store.strategy_sum_snapshot();
+            let target_sum = sums.get(&target)
+                .expect("turn/river target average must be accumulated");
+            let mean_weight = target_sum.iter().sum::<f64>() / SAMPLES as f64;
+            assert!((mean_weight - 1.0).abs() < 0.05,
+                "{target_street:?} mean HT weight {mean_weight}, expected 1.0");
+        }
+    }
+
     #[test]
     fn heads_up_postflop_second_actor_ht_average_is_unbiased() {
         const SAMPLES: u64 = 12_000;
