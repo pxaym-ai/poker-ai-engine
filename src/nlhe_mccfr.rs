@@ -162,6 +162,19 @@ pub trait NlheInformationSetAbstraction {
     fn preflop_first_actor_information_set_is_root_only(&self) -> bool {
         false
     }
+
+    /// Opt in only when private-hand abstraction is invariant to the order
+    /// in which the two hole cards were dealt. This permits exact enumeration
+    /// over unordered hand pairs rather than all card-order permutations.
+    fn preflop_private_hand_bucket_is_order_invariant(&self) -> bool {
+        false
+    }
+
+    /// Opt in only when the target second-actor key cannot recur at a later
+    /// preflop decision in the same heads-up traversal.
+    fn preflop_heads_up_second_actor_information_set_is_unique(&self) -> bool {
+        false
+    }
 }
 
 /// A single MCCFR decision node's stable action-index mapping.
