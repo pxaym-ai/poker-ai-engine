@@ -6,17 +6,17 @@
 //! showdown settlement are rejected until their transitions are implemented.
 
 use crate::betting_round::{
-    BettingActionKind, BettingRoundError, BettingRoundState, PlayerAction,
+    BettingRoundError, BettingRoundState, PlayerAction,
 };
 use crate::cfr_traversal::CfrTraversalError;
 use crate::hand_setup::{initialize_hand, HandSetupError};
 use crate::lazy_mccfr::{LazyMccfrGame, LazyMccfrNode};
 use crate::nlhe::{
     NlheConfig, NlheLazyDealError, NlheLazyDealState, NlheDealPhase,
-    PublicGameState, BettingEvent,
+    PublicGameState, BettingEvent, BettingActionKind,
 };
 use crate::nlhe_mccfr::{
-    NlheInformationSetAbstraction, NlheObservationError, NlhePlayerObservation,
+    NlheInformationSetAbstraction, NlhePlayerObservation,
 };
 use crate::card::Card;
 use crate::street::Street;
