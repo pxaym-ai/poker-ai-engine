@@ -896,6 +896,96 @@ mod tests {
 
 
 
+    struct NestedSamplingAverageGame;
+
+    impl LazyMccfrGame for NestedSamplingAverageGame {
+        type State = u8;
+
+        fn node(&self, state: &u8) -> Result<LazyMccfrNode, CfrTraversalError> {
+            Ok(match state {
+                0 => LazyMccfrNode::Chance,
+                1 => LazyMccfrNode::Decision {
+                    player: 1,
+                    information_set: key(1, 232),
+                    action_count: 2,
+                },
+                2 | 5 | 6 => LazyMccfrNode::Terminal { utilities: vec![0.0, 0.0] },
+                3 => LazyMccfrNode::Chance,
+                4 => LazyMccfrNode::Decision {
+                    player: 0,
+                    information_set: key(0, 230),
+                    action_count: 2,
+                },
+                _ => return Err(CfrTraversalError::InvalidDecisionPlayer),
+            })
+        }
+
+        fn sample_chance(&self, state: &u8, draw: f64) -> Result<(u8, f64), CfrTraversalError> {
+            match *state {
+                0 if draw < 0.5 => Ok((1, 0.5)),
+                0 => Ok((2, 0.5)),
+                3 if draw < 0.25 => Ok((4, 0.25)),
+                3 => Ok((5, 0.75)),
+                _ => Err(CfrTraversalError::InvalidChanceOutcomes),
+            }
+        }
+
+        fn apply_action(&self, state: &u8, action: usize) -> Result<u8, CfrTraversalError> {
+            match (*state, action) {
+                (1, 0) => Ok(3),
+                (1, 1) => Ok(6),
+                (4, 0 | 1) => Ok(5),
+                _ => Err(CfrTraversalError::EmptyDecisionActions),
+            }
+        }
+
+        fn average_strategy_inclusion_probability(
+            &self,
+            _: &u8,
+            information_set: InformationSetKey,
+            traverser: usize,
+        ) -> Result<Option<f64>, CfrTraversalError> {
+            if traverser == 0 && information_set == key(0, 230) {
+                // Nested independent sampling: 0.5 chance * 0.4 opponent
+                // action * 0.25 chance = 0.05 inclusion probability.
+                Ok(Some(0.05))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    #[test]
+    fn nested_chance_and_opponent_sampling_average_strategy_ht_is_unbiased() {
+        let info = key(0, 230);
+        let opponent_info = key(1, 232);
+        let iterations = 50_000_u64;
+        let mut sampled = InformationSetStore::new();
+        // Regret matching yields the opponent's fixed [0.4, 0.6] policy.
+        sampled.add_regret_deltas(opponent_info, &[2.0, 3.0]).unwrap();
+
+        for seed in 1..=iterations {
+            sample_lazy_traversal(
+                &NestedSamplingAverageGame,
+                &0,
+                2,
+                0,
+                &mut sampled,
+                seed,
+            ).unwrap();
+        }
+
+        let snapshot = sampled.strategy_sum_snapshot();
+        let observed = snapshot.get(&info).expect("target information set should be sampled");
+        let expected = iterations as f64 * 0.5;
+        for (action, value) in observed.iter().enumerate() {
+            assert!(
+                (value - expected).abs() / expected < 0.08,
+                "action {action}: observed {value}, expected {expected}"
+            );
+        }
+    }
+
     #[test]
     fn lazy_traversal_rejects_invalid_average_strategy_inclusion_probability() {
         struct InvalidAverageProbability;
