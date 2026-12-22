@@ -1689,4 +1689,81 @@ mod tests {
     }
 
 
+    #[test]
+    fn nested_chance_and_opponent_sampling_ht_matches_exact_eight_outcome_expectation() {
+        let target = key(0, 230);
+        let opponent_info = key(1, 232);
+
+        // Enumerate the complete finite sampling space: first chance (1/2),
+        // opponent action ([0.4, 0.6]), then second chance (1/4, 3/4).
+        // The target is reached only for (first chance 0, opponent action 0,
+        // second chance 0), so its exact union inclusion probability is 0.05.
+        let seed_for = |first_chance: usize, opponent_action: usize, second_chance: usize| {
+            (1..2_000_000_u64)
+                .find(|seed| {
+                    let mut rng = XorShift64::new(*seed);
+                    let first = usize::from(rng.next_f64() >= 0.5);
+                    let opponent_draw = rng.next_f64();
+                    let opponent = usize::from(opponent_draw >= 0.4);
+                    let second = usize::from(rng.next_f64() >= 0.25);
+                    first == first_chance
+                        && opponent == opponent_action
+                        && second == second_chance
+                })
+                .expect("a seed for each of the eight joint outcomes should exist")
+        };
+
+        let mut exact_expectation = [0.0_f64; 2];
+        let mut total_probability = 0.0_f64;
+        for first_chance in 0..2 {
+            for opponent_action in 0..2 {
+                for second_chance in 0..2 {
+                    let probability = (if first_chance == 0 { 0.5 } else { 0.5 })
+                        * if opponent_action == 0 { 0.4 } else { 0.6 }
+                        * if second_chance == 0 { 0.25 } else { 0.75 };
+                    let mut store = InformationSetStore::new();
+                    store.add_regret_deltas(opponent_info, &[2.0, 3.0]).unwrap();
+
+                    sample_lazy_traversal(
+                        &NestedSamplingAverageGame,
+                        &0,
+                        2,
+                        0,
+                        &mut store,
+                        seed_for(first_chance, opponent_action, second_chance),
+                    ).unwrap();
+
+                    let snapshot = store.strategy_sum_snapshot();
+                    let values = snapshot.get(&target);
+                    let hit = first_chance == 0
+                        && opponent_action == 0
+                        && second_chance == 0;
+                    if hit {
+                        // HT weight = own_reach / inclusion_probability
+                        // = 1 / 0.05; each target action has strategy 1/2.
+                        let values = values.expect("target should be accumulated on the hit");
+                        assert!((values[0] - 10.0).abs() < 1e-12);
+                        assert!((values[1] - 10.0).abs() < 1e-12);
+                    } else if let Some(values) = values {
+                        assert!(values.iter().all(|value| *value == 0.0));
+                    }
+
+                    if let Some(values) = values {
+                        for action in 0..2 {
+                            exact_expectation[action] += probability * values[action];
+                        }
+                    }
+                    total_probability += probability;
+                }
+            }
+        }
+
+        assert!((total_probability - 1.0).abs() < 1e-12);
+        for (action, observed) in exact_expectation.into_iter().enumerate() {
+            assert!((observed - 0.5).abs() < 1e-12,
+                "action {action}: exact expectation {observed}, expected 0.5");
+        }
+    }
+
+
 }
