@@ -1533,7 +1533,7 @@ mod tests {
     fn real_nlhe_sibling_branches_reuse_one_opponent_sample_exactly() {
         let mut config = NlheConfig::six_max_default();
         config.player_count = 2;
-        config.starting_stack_bb = 10.0;
+        config.starting_stack_bb = 100.0;
         let (game, mut root) =
             NlheMccfrGame::new(config, 0, &[], MultiActionExactBuckets).unwrap();
 
