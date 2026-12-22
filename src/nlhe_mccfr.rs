@@ -149,6 +149,12 @@ impl NlhePlayerObservation {
 /// Information-set abstraction contract. Each bucket is computed from the
 /// acting player's observation only; implementations do not receive a deal,
 /// deck, opponent cards, or future board cards.
+///
+/// `betting_history_bucket` must preserve every distinction required by
+/// perfect recall, especially the acting player's own prior actions. A
+/// history length or coarse fingerprint is not sufficient evidence for an
+/// exact-inclusion opt-in. Implementations may opt in only when key equality
+/// is guaranteed to mean the same information set for every reachable state.
 pub trait NlheInformationSetAbstraction {
     fn private_hand_bucket(&self, observation: &NlhePlayerObservation) -> u32;
     fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32;
@@ -331,6 +337,27 @@ mod tests {
             observation.decision_view(&betting, 1, 2, 3),
             Err(NlheObservationError::InconsistentBettingState)
         );
+    }
+
+    #[test]
+    fn information_set_key_keeps_player_street_and_all_bucket_dimensions_separate() {
+        let base = InformationSetKey {
+            player: 0,
+            street: Street::Flop,
+            private_hand_bucket: 10,
+            public_state_bucket: 20,
+            betting_history_bucket: 30,
+        };
+        let variants = [
+            InformationSetKey { player: 1, ..base },
+            InformationSetKey { street: Street::Turn, ..base },
+            InformationSetKey { private_hand_bucket: 11, ..base },
+            InformationSetKey { public_state_bucket: 21, ..base },
+            InformationSetKey { betting_history_bucket: 31, ..base },
+        ];
+        for variant in variants {
+            assert_ne!(base, variant, "each information-set dimension must participate in key identity");
+        }
     }
 
     #[test]
