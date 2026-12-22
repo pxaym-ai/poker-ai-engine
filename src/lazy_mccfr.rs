@@ -1938,4 +1938,149 @@ mod tests {
     }
 
 
+
+    struct BranchedThreeOpponentSamplingAverageGame;
+
+    impl LazyMccfrGame for BranchedThreeOpponentSamplingAverageGame {
+        type State = u8;
+
+        fn node(&self, state: &u8) -> Result<LazyMccfrNode, CfrTraversalError> {
+            Ok(match state {
+                0 => LazyMccfrNode::Decision {
+                    player: 0,
+                    information_set: key(0, 260),
+                    action_count: 1,
+                },
+                1 => LazyMccfrNode::Decision {
+                    player: 1,
+                    information_set: key(1, 261),
+                    action_count: 2,
+                },
+                2 => LazyMccfrNode::Decision {
+                    player: 1,
+                    information_set: key(1, 262),
+                    action_count: 2,
+                },
+                3 => LazyMccfrNode::Decision {
+                    player: 1,
+                    information_set: key(1, 263),
+                    action_count: 2,
+                },
+                4 => LazyMccfrNode::Decision {
+                    player: 0,
+                    information_set: key(0, 264),
+                    action_count: 2,
+                },
+                5 | 6 => LazyMccfrNode::Terminal { utilities: vec![0.0, 0.0] },
+                _ => return Err(CfrTraversalError::InvalidDecisionPlayer),
+            })
+        }
+
+        fn sample_chance(&self, _: &u8, _: f64) -> Result<(u8, f64), CfrTraversalError> {
+            Err(CfrTraversalError::InvalidChanceOutcomes)
+        }
+
+        fn apply_action(&self, state: &u8, action: usize) -> Result<u8, CfrTraversalError> {
+            match (*state, action) {
+                (0, 0) => Ok(1),
+                (1, 0) => Ok(2),
+                (1, 1) => Ok(3),
+                (2, 0) | (3, 0) => Ok(4),
+                (2, 1) => Ok(5),
+                (3, 1) => Ok(6),
+                _ => Err(CfrTraversalError::EmptyDecisionActions),
+            }
+        }
+
+        fn average_strategy_inclusion_probability(
+            &self,
+            _: &u8,
+            information_set: InformationSetKey,
+            traverser: usize,
+        ) -> Result<Option<f64>, CfrTraversalError> {
+            if traverser == 0 && information_set == key(0, 264) {
+                // First opponent sample selects one of two branches.
+                // The target is hit by either (A0 and B0) or (A1 and C0).
+                // These events are disjoint, so the exact union is
+                // 0.5 * 0.25 + 0.5 * 0.40 = 0.325.
+                Ok(Some(0.325))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    #[test]
+    fn branched_three_opponent_samples_match_exact_union_expectation() {
+        let target = key(0, 264);
+        let first_opponent = key(1, 261);
+        let second_opponent = key(1, 262);
+        let third_opponent = key(1, 263);
+
+        // Enumerate every reachable sampled outcome. The second draw is
+        // conditional on the first opponent action, just as in the traversal.
+        let seed_for = |first_action: usize, second_action: usize| {
+            (1..2_000_000_u64)
+                .find(|seed| {
+                    let mut rng = XorShift64::new(*seed);
+                    let first = usize::from(rng.next_f64() >= 0.5);
+                    let second_draw = rng.next_f64();
+                    let second = if first == 0 {
+                        usize::from(second_draw >= 0.25)
+                    } else {
+                        usize::from(second_draw >= 0.40)
+                    };
+                    first == first_action && second == second_action
+                })
+                .expect("a seed for each branched sample outcome should exist")
+        };
+
+        let outcomes = [
+            (0, 0, 0.5 * 0.25, true),
+            (0, 1, 0.5 * 0.75, false),
+            (1, 0, 0.5 * 0.40, true),
+            (1, 1, 0.5 * 0.60, false),
+        ];
+        let mut total_probability = 0.0_f64;
+        let mut exact_expected_strategy_sum = [0.0_f64; 2];
+
+        for (first_action, second_action, probability, hit) in outcomes {
+            let mut store = InformationSetStore::new();
+            store.add_regret_deltas(first_opponent, &[1.0, 1.0]).unwrap();
+            store.add_regret_deltas(second_opponent, &[1.0, 3.0]).unwrap();
+            store.add_regret_deltas(third_opponent, &[2.0, 3.0]).unwrap();
+            store.add_regret_deltas(target, &[1.0, 1.0]).unwrap();
+
+            sample_lazy_traversal(
+                &BranchedThreeOpponentSamplingAverageGame,
+                &0,
+                2,
+                0,
+                &mut store,
+                seed_for(first_action, second_action),
+            ).unwrap();
+
+            let snapshot = store.strategy_sum_snapshot();
+            let values = snapshot.get(&target).expect("target was pre-registered");
+            if hit {
+                // The target own-reach is 1.0. HT weight is 1 / 0.325;
+                // its uniform local strategy contributes 1 / 2 per action.
+                let expected_hit_contribution = 0.5 / 0.325;
+                for action in 0..2 {
+                    assert!((values[action] - expected_hit_contribution).abs() < 1e-12);
+                    exact_expected_strategy_sum[action] += probability * values[action];
+                }
+            } else {
+                assert!(values.iter().all(|value| *value == 0.0));
+            }
+            total_probability += probability;
+        }
+
+        assert!((total_probability - 1.0).abs() < 1e-12);
+        for (action, observed) in exact_expected_strategy_sum.into_iter().enumerate() {
+            assert!((observed - 0.5).abs() < 1e-12,
+                "action {action}: exact expectation {observed}, expected full-tree 0.5");
+        }
+    }
+
 }
