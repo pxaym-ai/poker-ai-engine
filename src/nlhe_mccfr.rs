@@ -175,6 +175,14 @@ pub trait NlheInformationSetAbstraction {
     fn preflop_heads_up_second_actor_information_set_is_unique(&self) -> bool {
         false
     }
+
+    /// Opt in only when, from a heads-up postflop root where the opponent
+    /// acts first, the target traverser information set can only be reached
+    /// immediately after that single sampled opponent action. The adapter
+    /// then computes the union over all opponent actions exactly.
+    fn postflop_heads_up_second_actor_information_set_is_unique(&self) -> bool {
+        false
+    }
 }
 
 /// A single MCCFR decision node's stable action-index mapping.
