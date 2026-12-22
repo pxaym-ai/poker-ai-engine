@@ -1766,4 +1766,72 @@ mod tests {
     }
 
 
+    #[test]
+    fn sequential_independent_opponent_samples_ht_matches_exact_four_outcome_expectation() {
+        let target = key(0, 247);
+        let opponent_one = key(1, 245);
+        let opponent_two = key(2, 246);
+
+        // The target is reached only when opponent one selects action 0
+        // (probability 1/2) and opponent two selects action 0
+        // (probability 1/4). Enumerate all four joint outcomes exactly.
+        let seed_for = |first_action: usize, second_action: usize| {
+            (1..1_000_000_u64)
+                .find(|seed| {
+                    let mut rng = XorShift64::new(*seed);
+                    let first = usize::from(rng.next_f64() >= 0.5);
+                    let second = usize::from(rng.next_f64() >= 0.25);
+                    first == first_action && second == second_action
+                })
+                .expect("a seed for each opponent sample outcome should exist")
+        };
+
+        let mut exact_expectation = [0.0_f64; 2];
+        let mut total_probability = 0.0_f64;
+        for first_action in 0..2 {
+            for second_action in 0..2 {
+                let probability = 0.5 * if second_action == 0 { 0.25 } else { 0.75 };
+                let mut store = InformationSetStore::new();
+                store.add_regret_deltas(opponent_one, &[1.0, 1.0]).unwrap();
+                store.add_regret_deltas(opponent_two, &[1.0, 3.0]).unwrap();
+
+                sample_lazy_traversal(
+                    &SequentialOpponentSamplingAverageGame,
+                    &0,
+                    3,
+                    0,
+                    &mut store,
+                    seed_for(first_action, second_action),
+                ).unwrap();
+
+                let snapshot = store.strategy_sum_snapshot();
+                let values = snapshot.get(&target);
+                if first_action == 0 && second_action == 0 {
+                    // Root traverser own-reach is 1/2; the target's
+                    // inclusion probability is 1/8, and its policy is 1/2.
+                    // Thus each action receives (1/2)/(1/8) * 1/2 = 2.
+                    let values = values.expect("target should be accumulated on the hit");
+                    assert!((values[0] - 2.0).abs() < 1e-12);
+                    assert!((values[1] - 2.0).abs() < 1e-12);
+                } else if let Some(values) = values {
+                    assert!(values.iter().all(|value| *value == 0.0));
+                }
+
+                if let Some(values) = values {
+                    for action in 0..2 {
+                        exact_expectation[action] += probability * values[action];
+                    }
+                }
+                total_probability += probability;
+            }
+        }
+
+        assert!((total_probability - 1.0).abs() < 1e-12);
+        for (action, observed) in exact_expectation.into_iter().enumerate() {
+            assert!((observed - 0.25).abs() < 1e-12,
+                "action {action}: exact expectation {observed}, expected 0.25");
+        }
+    }
+
+
 }
