@@ -217,7 +217,9 @@ fn walk<G: LazyMccfrGame>(
                     }
                 } else {
                     averaged_information_sets.insert(information_set, own_reach);
-                    match game.average_strategy_inclusion_probability_with_store(\n                        root, information_set, traverser, store,\n                    )? {
+                    match game.average_strategy_inclusion_probability_with_store(
+                        root, information_set, traverser, store,
+                    )? {
                         Some(inclusion_probability) => {
                             if !inclusion_probability.is_finite()
                                 || inclusion_probability <= 0.0
