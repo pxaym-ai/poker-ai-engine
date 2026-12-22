@@ -2136,23 +2136,30 @@ mod tests {
         let second_check = second_opponent.actions().iter()
             .position(|action| *action == PlayerAction::Check).unwrap();
 
-        // Restrict each sampled opponent to its check action. This leaves
-        // one exact joint assignment and isolates the real NLHE adapter's
-        // multiway information-set identity and traversal wiring. The
-        // synthetic LazyMccfr tests separately cover non-uniform joint
-        // probabilities and correlated sample reuse.
+        // The first opponent samples check with probability 1/4 and one
+        // alternate action with probability 3/4. The second opponent is
+        // restricted to check. The target history therefore has an exact
+        // joint inclusion probability of 1/4 in this real three-way NLHE
+        // adapter path (not merely a deterministic probability-one case).
         let mut first_policy = vec![0.0; first_opponent.action_count()];
+        let first_alternative = (0..first_opponent.action_count())
+            .find(|index| *index != first_check)
+            .expect("first opponent has an alternative action");
         first_policy[first_check] = 1.0;
+        first_policy[first_alternative] = 3.0;
         store.add_regret_deltas(first_opponent.information_set, &first_policy).unwrap();
         let mut second_policy = vec![0.0; second_opponent.action_count()];
         second_policy[second_check] = 1.0;
         store.add_regret_deltas(second_opponent.information_set, &second_policy).unwrap();
 
+        let first_strategy = store.current_strategy_if_present(first_opponent.information_set)
+            .expect("first opponent strategy");
+        assert!((first_strategy[first_check] - 0.25).abs() < 1e-12);
         let actual = game.average_strategy_inclusion_probability_with_store(
             &traversal_root, target.information_set, 1, &store,
         ).unwrap().expect("exact multiway joint inclusion probability");
-        assert!((actual - 1.0).abs() < 1e-12,
-            "joint inclusion probability {actual}, expected 1.0");
+        assert!((actual - 0.25).abs() < 1e-12,
+            "joint inclusion probability {actual}, expected 0.25");
     }
 
 }
