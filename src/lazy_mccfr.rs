@@ -356,6 +356,23 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn lazy_solver_runs_one_pass_per_player_and_accumulates_average_strategies() {
+        let game = TinyLazyGame { transitions: Cell::new(0) };
+        let mut solver = LazyMccfrSolver::new(game, 0, 2, 1234).unwrap();
+        let stats = solver.step().unwrap();
+
+        assert_eq!(stats.iteration, 1);
+        assert_eq!(solver.iteration(), 1);
+        assert_eq!(stats.sampled_utilities.len(), 2);
+        assert!(stats.visited_states > 0);
+        assert!(solver.store().strategy_sum(key(0, 1), 2).unwrap()
+            .iter().sum::<f64>() > 0.0);
+        assert!(solver.store().strategy_sum(key(1, 2), 2).unwrap()
+            .iter().sum::<f64>() > 0.0);
+    }
+
     struct ChanceDecisionGame;
 
     impl LazyMccfrGame for ChanceDecisionGame {
