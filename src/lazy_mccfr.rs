@@ -415,8 +415,9 @@ mod tests {
                     information_set: key(0, 201),
                     action_count: 2,
                 },
-                3 => LazyMccfrNode::Terminal { utilities: vec![1.0, -1.0] },
-                4 => LazyMccfrNode::Terminal { utilities: vec![-1.0, 1.0] },
+                // Zero-sum-free zero utility keeps regret-matched strategy
+                // uniform, isolating the average-strategy inclusion estimator.
+                3 | 4 => LazyMccfrNode::Terminal { utilities: vec![0.0, 0.0] },
                 _ => return Err(CfrTraversalError::InvalidDecisionPlayer),
             })
         }
