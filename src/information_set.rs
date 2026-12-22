@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{atomic::{AtomicU32, Ordering}, Mutex, OnceLock};
 
 use crate::cfr::{CfrError, CfrNode};
 use crate::street::Street;
@@ -20,7 +20,7 @@ pub struct InformationSetKey {
     pub private_hand_bucket: u32,
     pub public_state_bucket: u32,
     pub betting_history_bucket: u64,
-    /// Collision-free process-local identity for the complete ordered public betting history.
+    /// Collision-free interner-scoped identity for the complete ordered public betting history.
     pub betting_history_id: u64,
 }
 
@@ -32,15 +32,38 @@ pub struct BettingHistoryEventKey {
     pub amount_to_bb_bits: u64,
 }
 
-struct BettingHistoryInterner {
+/// Solver-scoped interner. History storage is released with its owner.
+pub struct BettingHistoryInterner {
     ids: HashMap<Vec<BettingHistoryEventKey>, u64>,
-    next_id: u64,
+    namespace: u32,
+    next_id: u32,
 }
+
+static NEXT_BETTING_HISTORY_NAMESPACE: AtomicU32 = AtomicU32::new(1);
 
 impl Default for BettingHistoryInterner {
     fn default() -> Self {
-        Self { ids: HashMap::new(), next_id: 1 }
+        let namespace = NEXT_BETTING_HISTORY_NAMESPACE.fetch_add(1, Ordering::Relaxed);
+        assert!(namespace != 0, "betting history namespace space exhausted");
+        Self { ids: HashMap::new(), namespace, next_id: 1 }
     }
+}
+
+impl BettingHistoryInterner {
+    pub fn intern(&mut self, history: Vec<BettingHistoryEventKey>) -> u64 {
+        if let Some(id) = self.ids.get(&history) {
+            return *id;
+        }
+        let local_id = self.next_id;
+        self.next_id = self.next_id.checked_add(1)
+            .expect("betting history interner exhausted its local identity space");
+        let id = ((self.namespace as u64) << 32) | local_id as u64;
+        self.ids.insert(history, id);
+        id
+    }
+
+    pub fn len(&self) -> usize { self.ids.len() }
+    pub fn is_empty(&self) -> bool { self.ids.is_empty() }
 }
 
 static BETTING_HISTORY_INTERNER: OnceLock<Mutex<BettingHistoryInterner>> = OnceLock::new();
