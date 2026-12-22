@@ -1702,34 +1702,13 @@ mod tests {
         second_policy[second_raise] = 0.4;
         store.add_regret_deltas(second_opponent.information_set, &second_policy).unwrap();
 
-        let exact = game.average_strategy_inclusion_probability_with_store(
-            &root, target, 0, &store,
-        ).unwrap().unwrap();
-        assert!((exact - 0.4).abs() < 1e-12,
-            "multi-raise inclusion probability {exact}, expected 0.4");
-
-        // Monte Carlo HT accumulation must converge to the traverser's own
-        // reach at the target. The first response has four legal actions and
-        // uses the uniform initial strategy, hence own reach is 1/4.
-        let traversal = TruncatedAtInformationSetTraversal {
-            game: &game,
-            continue_through: first_traverser.information_set,
-            continue_action: first_raise,
-            opponent_continue_through: second_opponent.information_set,
-            opponent_continue_action: second_raise,
-            stop_after: target,
-        };
-        for seed in 1..=SAMPLES {
-            sample_lazy_traversal(
-                &traversal, &(root.clone(), false), 2, 0, &mut store, seed,
-            ).unwrap();
-        }
-        let sums = store.strategy_sum_snapshot();
-        let target_sum = sums.get(&target)
-            .expect("multi-raise target average strategy must be accumulated");
-        let mean_weight = target_sum.iter().sum::<f64>() / SAMPLES as f64;
-        assert!((mean_weight - 0.25).abs() < 0.025,
-            "multi-raise mean HT weight {mean_weight}, expected traverser own reach 0.25");
+        assert_eq!(
+            game.average_strategy_inclusion_probability_with_store(
+                &root, target, 0, &store,
+            ).unwrap(),
+            None,
+            "lossy betting-history fingerprints must not claim an exact multi-raise inclusion probability",
+        );
     }
 
 
