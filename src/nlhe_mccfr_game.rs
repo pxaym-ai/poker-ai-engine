@@ -2278,16 +2278,16 @@ mod tests {
             .expect("second opponent check");
         let after_bet = game.apply_action(&state, first_bet).unwrap();
         let second_after_bet = game.decision_view(&after_bet).unwrap();
-        let second_call = second_after_bet.actions().iter()
-            .position(|action| *action == PlayerAction::Call)
-            .expect("second opponent call response");
+        let second_all_in = second_after_bet.actions().iter()
+            .position(|action| *action == PlayerAction::AllIn)
+            .expect("second opponent all-in response");
         let after_two_checks = game.apply_action(&after_check, second_check).unwrap();
         let target_a_view = game.decision_view(&after_two_checks).unwrap();
         assert_eq!(target_a_view.player, 1);
         let target_a = target_a_view.information_set;
 
-        let after_bet_call = game.apply_action(&after_bet, second_call).unwrap();
-        let target_b_view = game.decision_view(&after_bet_call).unwrap();
+        let after_bet_all_in = game.apply_action(&after_bet, second_all_in).unwrap();
+        let target_b_view = game.decision_view(&after_bet_all_in).unwrap();
         assert_eq!(target_b_view.player, 1);
         let target_b = target_b_view.information_set;
         assert_ne!(target_a, target_b);
@@ -2302,9 +2302,9 @@ mod tests {
         second_check_policy[second_check] = 1.0;
         store.add_regret_deltas(second_opponent.information_set, &second_check_policy).unwrap();
 
-        let mut second_call_policy = vec![0.0; second_after_bet.action_count()];
-        second_call_policy[second_call] = 1.0;
-        store.add_regret_deltas(second_after_bet.information_set, &second_call_policy).unwrap();
+        let mut second_all_in_policy = vec![0.0; second_after_bet.action_count()];
+        second_all_in_policy[second_all_in] = 1.0;
+        store.add_regret_deltas(second_after_bet.information_set, &second_all_in_policy).unwrap();
 
         let target_first_action = 0;
         let target_second_action = 1;
@@ -2333,7 +2333,7 @@ mod tests {
         let traversal = ThreePlayerMultiTargetAverageTraversal {
             game: &game,
             second_response: second_after_bet.information_set,
-            second_action: second_call,
+            second_action: second_all_in,
             targets: [target_a, target_b],
         };
         let mut accumulated = 0_u64;
