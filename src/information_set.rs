@@ -32,10 +32,15 @@ pub struct BettingHistoryEventKey {
     pub amount_to_bb_bits: u64,
 }
 
-#[derive(Default)]
 struct BettingHistoryInterner {
     ids: HashMap<Vec<BettingHistoryEventKey>, u64>,
     next_id: u64,
+}
+
+impl Default for BettingHistoryInterner {
+    fn default() -> Self {
+        Self { ids: HashMap::new(), next_id: 1 }
+    }
 }
 
 static BETTING_HISTORY_INTERNER: OnceLock<Mutex<BettingHistoryInterner>> = OnceLock::new();
