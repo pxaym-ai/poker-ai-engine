@@ -58,6 +58,7 @@ impl NlheMccfrState {
 /// receives only player-scoped observations.
 pub struct NlheMccfrGame<A: NlheInformationSetAbstraction> {
     abstraction: A,
+    big_blind_bb: f64,
 }
 
 impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
@@ -84,7 +85,7 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
             betting,
             betting_history: Vec::new(),
         };
-        Ok((Self { abstraction }, state))
+        Ok((Self { abstraction, big_blind_bb: config.big_blind_bb }, state))
     }
 
     fn observation(
@@ -96,7 +97,8 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
         let hole_cards = state.deal.hole_cards_for(player)
             .ok_or(CfrTraversalError::InvalidGameState)?;
         let public = PublicGameState {
-            street: Street::Preflop,
+            street: Street::from_board(state.deal.board())
+                .map_err(|_| CfrTraversalError::InvalidGameState)?,
             board: state.deal.board().to_vec(),
             players: state.betting.players().to_vec(),
             button: state.betting.button(),
@@ -152,21 +154,25 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             });
         }
 
-        match state.deal.phase() {
-            NlheDealPhase::HoleCards => Ok(LazyMccfrNode::Chance),
-            NlheDealPhase::BurnFlop if !state.betting.is_complete() => {
-                let view = self.decision_view(state)?;
-                Ok(LazyMccfrNode::Decision {
-                    player: view.player,
-                    information_set: view.information_set,
-                    action_count: view.action_count(),
-                })
+        if let Some(_) = state.betting.current_player() {
+            if state.deal.phase() == NlheDealPhase::HoleCards {
+                return Err(CfrTraversalError::InvalidGameState);
             }
-            // A live hand reaching the end of preflop betting must advance
-            // through flop/turn/river betting; silently treating it as terminal
-            // would train against fabricated zero utility.
-            _ => Err(CfrTraversalError::InvalidGameState),
+            let view = self.decision_view(state)?;
+            return Ok(LazyMccfrNode::Decision {
+                player: view.player,
+                information_set: view.information_set,
+                action_count: view.action_count(),
+            });
         }
+
+        // A completed betting round is a chance node until the next street
+        // begins. A completed river still requires a real showdown evaluator;
+        // never fabricate a terminal payoff here.
+        if state.betting.is_complete() && !state.deal.is_complete() {
+            return Ok(LazyMccfrNode::Chance);
+        }
+        Err(CfrTraversalError::InvalidGameState)
     }
 
     fn sample_chance(
@@ -174,13 +180,43 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
         state: &Self::State,
         draw: f64,
     ) -> Result<(Self::State, f64), CfrTraversalError> {
-        if state.deal.phase() != NlheDealPhase::HoleCards {
+        let dealing_hole_cards = state.deal.phase() == NlheDealPhase::HoleCards;
+        if dealing_hole_cards {
+            if state.betting.is_complete() {
+                return Err(CfrTraversalError::InvalidGameTransition);
+            }
+        } else if !state.betting.is_complete() {
             return Err(CfrTraversalError::InvalidGameTransition);
         }
+
         let (deal, probability) = state.deal.draw_next(draw)
             .map_err(|_| CfrTraversalError::InvalidChanceOutcomes)?;
         let mut next = state.clone();
         next.deal = deal;
+
+        // The final card of a street closes its deal phase. Start a fresh
+        // betting round only when at least two non-folded players can act.
+        if !dealing_hole_cards && matches!(next.deal.board().len(), 3 | 4 | 5) {
+            let actionable: Vec<usize> = next.betting.players().iter().enumerate()
+                .filter_map(|(seat, player)| {
+                    (!player.folded && !player.all_in).then_some(seat)
+                })
+                .collect();
+            if actionable.len() >= 2 {
+                let count = next.betting.players().len();
+                let first_actor = (1..=count)
+                    .map(|offset| (next.betting.button() + offset) % count)
+                    .find(|seat| {
+                        let player = next.betting.players()[*seat];
+                        !player.folded && !player.all_in
+                    })
+                    .ok_or(CfrTraversalError::InvalidGameState)?;
+                next.betting = next.betting.next_street(first_actor, self.big_blind_bb)
+                    .map_err(|_| CfrTraversalError::InvalidGameTransition)?;
+            }
+            // With zero or one actionable player, no further wager can be
+            // called or raised. Leave betting complete and let chance run out.
+        }
         Ok((next, probability))
     }
 
@@ -189,7 +225,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
         state: &Self::State,
         action: usize,
     ) -> Result<Self::State, CfrTraversalError> {
-        if state.deal.phase() != NlheDealPhase::BurnFlop || state.betting.is_complete() {
+        if state.deal.phase() == NlheDealPhase::HoleCards || state.betting.is_complete() {
             return Err(CfrTraversalError::InvalidGameTransition);
         }
         let view = self.decision_view(state)?;
