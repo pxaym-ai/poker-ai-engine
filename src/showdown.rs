@@ -1,0 +1,241 @@
+use crate::card::Card;
+use crate::evaluator::{evaluate, EvalError, HandValue};
+use crate::nlhe::PublicPlayerState;
+use crate::side_pot::{calculate_side_pots, SidePotError};
+use std::collections::HashSet;
+
+const EPSILON: f64 = 1e-9;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShowdownResult {
+    /// Net chip utility for each seated player, in BB. Sum equals negative rake.
+    pub utilities: Vec<f64>,
+    pub total_pot_bb: f64,
+    pub uncalled_refunds_bb: Vec<f64>,
+    pub rake_bb: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShowdownError {
+    InvalidPlayerCount,
+    InvalidHoleCardCount,
+    InvalidBoardCount,
+    DuplicateCard,
+    InvalidRake,
+    InvalidContribution,
+    Evaluation(EvalError),
+    SidePot(SidePotError),
+}
+
+impl From<EvalError> for ShowdownError {
+    fn from(error: EvalError) -> Self { Self::Evaluation(error) }
+}
+impl From<SidePotError> for ShowdownError {
+    fn from(error: SidePotError) -> Self { Self::SidePot(error) }
+}
+
+/// Settle a completed five-card-board showdown.
+///
+/// A unique unmatched top contribution is returned before side pots are built.
+/// Rake is deducted proportionally from all pots, subject to the optional cap.
+/// Returned utilities are net of each player's total hand contribution.
+pub fn settle_showdown(
+    players: &[PublicPlayerState],
+    hole_cards: &[[Card; 2]],
+    board: &[Card],
+    rake_fraction: f64,
+    rake_cap_bb: Option<f64>,
+) -> Result<ShowdownResult, ShowdownError> {
+    if !(2..=9).contains(&players.len()) {
+        return Err(ShowdownError::InvalidPlayerCount);
+    }
+    if hole_cards.len() != players.len() {
+        return Err(ShowdownError::InvalidHoleCardCount);
+    }
+    if board.len() != 5 {
+        return Err(ShowdownError::InvalidBoardCount);
+    }
+    if !rake_fraction.is_finite() || !(0.0..=1.0).contains(&rake_fraction)
+        || rake_cap_bb.is_some_and(|cap| !cap.is_finite() || cap < 0.0)
+    {
+        return Err(ShowdownError::InvalidRake);
+    }
+
+    let mut seen = HashSet::with_capacity(players.len() * 2 + 5);
+    for card in hole_cards.iter().flat_map(|hand| hand.iter()).chain(board.iter()) {
+        if !seen.insert(card.id()) {
+            return Err(ShowdownError::DuplicateCard);
+        }
+    }
+    for player in players {
+        if !player.total_committed_bb.is_finite() || player.total_committed_bb < 0.0 {
+            return Err(ShowdownError::InvalidContribution);
+        }
+    }
+
+    // Return a uniquely unmatched top layer. This prevents it being treated
+    // as a contestable side pot when no opponent matched that contribution.
+    let mut adjusted = players.to_vec();
+    let mut refunds = vec![0.0; players.len()];
+    let mut levels: Vec<f64> = players.iter()
+        .map(|player| player.total_committed_bb)
+        .collect();
+    levels.sort_by(f64::total_cmp);
+    levels.dedup_by(|a, b| (*a - *b).abs() <= EPSILON);
+    if let Some(&highest) = levels.last() {
+        let top: Vec<usize> = players.iter().enumerate()
+            .filter_map(|(i, p)| ((p.total_committed_bb - highest).abs() <= EPSILON).then_some(i))
+            .collect();
+        if top.len() == 1 && levels.len() >= 2 {
+            let second = levels[levels.len() - 2];
+            let refund = (highest - second).max(0.0);
+            adjusted[top[0]].total_committed_bb -= refund;
+            refunds[top[0]] = refund;
+        }
+    }
+
+    let pots = calculate_side_pots(&adjusted)?;
+    let total_pot_bb: f64 = pots.iter().map(|pot| pot.amount_bb).sum();
+    let requested_rake = total_pot_bb * rake_fraction;
+    let rake_bb = rake_cap_bb.map_or(requested_rake, |cap| requested_rake.min(cap));
+
+    let mut payouts = refunds.clone();
+    for pot in &pots {
+        let mut best: Option<HandValue> = None;
+        let mut winners = Vec::new();
+        for &player_index in &pot.eligible_players {
+            let mut seven = Vec::with_capacity(7);
+            seven.extend_from_slice(&hole_cards[player_index]);
+            seven.extend_from_slice(board);
+            let value = evaluate(&seven)?;
+            match best {
+                None => {
+                    best = Some(value);
+                    winners.clear();
+                    winners.push(player_index);
+                }
+                Some(current) if value > current => {
+                    best = Some(value);
+                    winners.clear();
+                    winners.push(player_index);
+                }
+                Some(current) if value == current => winners.push(player_index),
+                _ => {}
+            }
+        }
+        if winners.is_empty() {
+            return Err(ShowdownError::SidePot(SidePotError::NoEligiblePlayerForPot));
+        }
+        let pot_rake = if total_pot_bb > EPSILON {
+            rake_bb * pot.amount_bb / total_pot_bb
+        } else { 0.0 };
+        let share = (pot.amount_bb - pot_rake) / winners.len() as f64;
+        for winner in winners {
+            payouts[winner] += share;
+        }
+    }
+
+    let utilities = payouts.iter().zip(players.iter())
+        .map(|(payout, player)| payout - player.total_committed_bb)
+        .collect::<Vec<_>>();
+    Ok(ShowdownResult {
+        utilities,
+        total_pot_bb,
+        uncalled_refunds_bb: refunds,
+        rake_bb,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::card::{Rank, Suit};
+
+    fn c(rank: Rank, suit: Suit) -> Card { Card::new(rank, suit) }
+    fn player(total: f64, folded: bool) -> PublicPlayerState {
+        PublicPlayerState {
+            stack_bb: 0.0,
+            committed_this_street_bb: 0.0,
+            total_committed_bb: total,
+            folded,
+            all_in: !folded,
+        }
+    }
+    fn board() -> [Card; 5] {
+        [
+            c(Rank::Two, Suit::Clubs), c(Rank::Five, Suit::Diamonds),
+            c(Rank::Seven, Suit::Hearts), c(Rank::Nine, Suit::Spades),
+            c(Rank::Jack, Suit::Clubs),
+        ]
+    }
+
+    #[test]
+    fn awards_main_and_side_pots_to_correct_winners() {
+        let players = [player(100.0, false), player(50.0, false), player(50.0, false)];
+        let hands = [
+            [c(Rank::Ace, Suit::Spades), c(Rank::Ace, Suit::Hearts)],
+            [c(Rank::King, Suit::Spades), c(Rank::King, Suit::Hearts)],
+            [c(Rank::Queen, Suit::Spades), c(Rank::Queen, Suit::Hearts)],
+        ];
+        let result = settle_showdown(&players, &hands, &board(), 0.0, None).unwrap();
+        assert!((result.total_pot_bb - 200.0).abs() < EPSILON);
+        assert!((result.utilities[0] - 100.0).abs() < EPSILON);
+        assert!((result.utilities[1] + 50.0).abs() < EPSILON);
+        assert!((result.utilities[2] + 50.0).abs() < EPSILON);
+        assert!(result.utilities.iter().sum::<f64>().abs() < EPSILON);
+    }
+
+    #[test]
+    fn returns_unique_uncalled_excess_before_awarding_pot() {
+        let players = [player(100.0, false), player(50.0, false)];
+        let hands = [
+            [c(Rank::Ace, Suit::Spades), c(Rank::Ace, Suit::Hearts)],
+            [c(Rank::King, Suit::Spades), c(Rank::King, Suit::Hearts)],
+        ];
+        let result = settle_showdown(&players, &hands, &board(), 0.0, None).unwrap();
+        assert!((result.uncalled_refunds_bb[0] - 50.0).abs() < EPSILON);
+        assert!((result.total_pot_bb - 100.0).abs() < EPSILON);
+        assert!((result.utilities[0] - 50.0).abs() < EPSILON);
+        assert!((result.utilities[1] + 50.0).abs() < EPSILON);
+    }
+
+    #[test]
+    fn splits_tied_pot_and_deducts_capped_rake() {
+        let players = [player(10.0, false), player(10.0, false)];
+        let shared = [
+            c(Rank::Ace, Suit::Spades), c(Rank::King, Suit::Spades),
+        ];
+        let hands = [shared, shared];
+        let result = settle_showdown(&players, &hands, &board(), 0.1, Some(1.0)).unwrap();
+        assert!((result.rake_bb - 1.0).abs() < EPSILON);
+        assert!((result.utilities[0] + 0.5).abs() < EPSILON);
+        assert!((result.utilities[1] + 0.5).abs() < EPSILON);
+        assert!((result.utilities.iter().sum::<f64>() + 1.0).abs() < EPSILON);
+    }
+
+    #[test]
+    fn folded_players_contribute_but_cannot_win() {
+        let players = [player(10.0, false), player(10.0, true)];
+        let hands = [
+            [c(Rank::Ace, Suit::Spades), c(Rank::Ace, Suit::Hearts)],
+            [c(Rank::King, Suit::Spades), c(Rank::King, Suit::Hearts)],
+        ];
+        let result = settle_showdown(&players, &hands, &board(), 0.0, None).unwrap();
+        assert!((result.utilities[0] - 10.0).abs() < EPSILON);
+        assert!((result.utilities[1] + 10.0).abs() < EPSILON);
+    }
+
+    #[test]
+    fn rejects_duplicate_cards_across_players() {
+        let ace = c(Rank::Ace, Suit::Spades);
+        let hands = [
+            [ace, c(Rank::King, Suit::Spades)],
+            [ace, c(Rank::Queen, Suit::Spades)],
+        ];
+        let players = [player(10.0, false), player(10.0, false)];
+        assert_eq!(
+            settle_showdown(&players, &hands, &board(), 0.0, None),
+            Err(ShowdownError::DuplicateCard)
+        );
+    }
+}
