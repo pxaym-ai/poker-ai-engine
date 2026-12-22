@@ -297,6 +297,60 @@ pub trait NlheInformationSetAbstraction {
     }
 }
 
+/// Decorator that replaces only the private-hand abstraction with the exact
+/// unordered two-card identity while preserving the caller's public-state and
+/// betting-history abstractions. This makes the exact hand bucket part of the
+/// actual InformationSetKey without silently changing other abstraction rules.
+pub struct ExactPrivateHandAbstraction<A> {
+    inner: A,
+}
+
+impl<A> ExactPrivateHandAbstraction<A> {
+    pub fn new(inner: A) -> Self { Self { inner } }
+    pub fn inner(&self) -> &A { &self.inner }
+    pub fn into_inner(self) -> A { self.inner }
+}
+
+impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
+    for ExactPrivateHandAbstraction<A>
+{
+    fn private_hand_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+        observation.exact_private_hand_bucket()
+    }
+
+    fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+        self.inner.public_state_bucket(observation)
+    }
+
+    fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64 {
+        self.inner.betting_history_bucket(observation)
+    }
+
+    fn preflop_first_actor_information_set_is_root_only(&self) -> bool {
+        self.inner.preflop_first_actor_information_set_is_root_only()
+    }
+
+    fn preflop_private_hand_bucket_is_order_invariant(&self) -> bool {
+        true
+    }
+
+    fn preflop_heads_up_second_actor_information_set_is_unique(&self) -> bool {
+        self.inner.preflop_heads_up_second_actor_information_set_is_unique()
+    }
+
+    fn postflop_heads_up_second_actor_information_set_is_unique(&self) -> bool {
+        self.inner.postflop_heads_up_second_actor_information_set_is_unique()
+    }
+
+    fn postflop_heads_up_multi_action_information_set_union_is_exact(&self) -> bool {
+        self.inner.postflop_heads_up_multi_action_information_set_union_is_exact()
+    }
+
+    fn postflop_multiway_information_set_union_is_exact(&self) -> bool {
+        self.inner.postflop_multiway_information_set_union_is_exact()
+    }
+}
+
 /// A single MCCFR decision node's stable action-index mapping.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NlheDecisionView {
@@ -409,6 +463,53 @@ mod tests {
         assert_ne!(
             first_observation.exact_private_hand_bucket(),
             second_observation.exact_private_hand_bucket(),
+        );
+    }
+
+    #[test]
+    fn exact_private_hand_abstraction_changes_real_information_set_keys() {
+        let hand_a = [
+            card(Rank::Ace, Suit::Spades),
+            card(Rank::King, Suit::Spades),
+        ];
+        let hand_b = [
+            card(Rank::Ace, Suit::Spades),
+            card(Rank::Queen, Suit::Spades),
+        ];
+        let abstraction = ExactPrivateHandAbstraction::new(ObservationOnlyBuckets);
+        let betting = BettingRoundState::new(
+            public_state().players.clone(), 0, 0, 1.5, 1.0, 1.0,
+        ).unwrap();
+
+        let observation_a = NlhePlayerObservation::new(
+            0, hand_a, public_state(),
+        ).unwrap();
+        let observation_b = NlhePlayerObservation::new(
+            0, hand_b, public_state(),
+        ).unwrap();
+        let observation_a_reversed = NlhePlayerObservation::new(
+            0, [hand_a[1], hand_a[0]], public_state(),
+        ).unwrap();
+
+        let view_a = observation_a.abstracted_decision_view(
+            &betting, &abstraction,
+        ).unwrap();
+        let view_b = observation_b.abstracted_decision_view(
+            &betting, &abstraction,
+        ).unwrap();
+        let view_a_reversed = observation_a_reversed.abstracted_decision_view(
+            &betting, &abstraction,
+        ).unwrap();
+
+        assert_ne!(
+            view_a.information_set.private_hand_bucket,
+            view_b.information_set.private_hand_bucket,
+        );
+        assert_ne!(view_a.information_set, view_b.information_set);
+        assert_eq!(
+            view_a.information_set,
+            view_a_reversed.information_set,
+            "dealing order must not split one unordered private hand",
         );
     }
 
