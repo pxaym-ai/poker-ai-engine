@@ -965,7 +965,9 @@ mod tests {
 
         assert!(both > 0 && neither > 0);
         let snapshot = store.strategy_sum_snapshot();
-        let expected = iterations as f64 * 0.5;
+        // Each target has traverser own-reach 0.5; its exact full-tree
+        // average contribution per action is therefore 0.5 * 0.5 = 0.25.
+        let expected = iterations as f64 * 0.25;
         for info in [first, second] {
             for value in snapshot.get(&info).unwrap() {
                 assert!((value - expected).abs() / expected < 0.04,
