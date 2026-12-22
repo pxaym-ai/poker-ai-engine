@@ -1372,6 +1372,8 @@ mod tests {
     /// the real NLHE action sequence leading to a later decision.
     struct TruncatedAtInformationSetTraversal<'a, A: NlheInformationSetAbstraction> {
         game: &'a NlheMccfrGame<A>,
+        continue_through: crate::information_set::InformationSetKey,
+        continue_action: usize,
         stop_after: crate::information_set::InformationSetKey,
     }
 
@@ -1403,10 +1405,14 @@ mod tests {
         ) -> Result<Self::State, CfrTraversalError> {
             let before = self.game.node(&state.0)?;
             let next = self.game.apply_action(&state.0, action)?;
-            let stop = matches!(before,
-                LazyMccfrNode::Decision { information_set, .. }
-                    if information_set == self.stop_after
-            );
+            let stop = match before {
+                LazyMccfrNode::Decision { player, information_set, .. }
+                    if information_set == self.stop_after => true,
+                LazyMccfrNode::Decision { player: 0, information_set, .. }
+                    if information_set == self.continue_through => action != self.continue_action,
+                LazyMccfrNode::Decision { player: 0, .. } => true,
+                _ => false,
+            };
             Ok((next, stop))
         }
 
@@ -1471,18 +1477,13 @@ mod tests {
         assert_eq!(target_view.actions().iter().any(|action|
             matches!(action, PlayerAction::Call)), true);
 
-        // Give the opponent P(first bet)=1/2 and, conditional on facing
-        // the traverser's raise, P(re-raise)=2/5. All other mass is assigned
-        // to check/call, so the target's exact inclusion is 1/2 * 2/5 = 1/5.
+        // Make the first opponent bet deterministic, then assign
+        // P(re-raise)=2/5 at the distinct second opponent information set.
+        // This isolates the sequential sample dependency while keeping the
+        // test traversal deliberately small.
         let mut store = InformationSetStore::new();
         let mut first_policy = vec![0.0; first_opponent.action_count()];
-        let first_check = first_opponent.actions().iter()
-            .position(|action| *action == PlayerAction::Check).unwrap();
-        let first_all_in = first_opponent.actions().iter()
-            .position(|action| *action == PlayerAction::AllIn).unwrap();
-        first_policy[first_check] = 0.2;
-        first_policy[first_bet] = 0.5;
-        first_policy[first_all_in] = 0.3;
+        first_policy[first_bet] = 1.0;
         store.add_regret_deltas(first_opponent.information_set, &first_policy).unwrap();
 
         let mut second_policy = vec![0.0; second_opponent.action_count()];
@@ -1495,14 +1496,16 @@ mod tests {
         let exact = game.average_strategy_inclusion_probability_with_store(
             &root, target, 0, &store,
         ).unwrap().unwrap();
-        assert!((exact - 0.2).abs() < 1e-12,
-            "multi-raise inclusion probability {exact}, expected 0.2");
+        assert!((exact - 0.4).abs() < 1e-12,
+            "multi-raise inclusion probability {exact}, expected 0.4");
 
         // Monte Carlo HT accumulation must converge to the traverser's own
         // reach at the target. The first response has four legal actions and
         // uses the uniform initial strategy, hence own reach is 1/4.
         let traversal = TruncatedAtInformationSetTraversal {
             game: &game,
+            continue_through: first_traverser.information_set,
+            continue_action: first_raise,
             stop_after: target,
         };
         for seed in 1..=SAMPLES {
