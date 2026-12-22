@@ -72,15 +72,7 @@ static BETTING_HISTORY_INTERNER: OnceLock<Mutex<BettingHistoryInterner>> = OnceL
 /// HashMap hash collisions are resolved by full vector equality; assigned IDs are unique.
 pub fn intern_betting_history(history: Vec<BettingHistoryEventKey>) -> u64 {
     let interner = BETTING_HISTORY_INTERNER.get_or_init(|| Mutex::new(BettingHistoryInterner::default()));
-    let mut interner = interner.lock().expect("betting history interner poisoned");
-    if let Some(id) = interner.ids.get(&history) {
-        return *id;
-    }
-    let id = interner.next_id;
-    interner.next_id = interner.next_id.checked_add(1)
-        .expect("betting history interner exhausted its u64 identity space");
-    interner.ids.insert(history, id);
-    id
+    interner.lock().expect("betting history interner poisoned").intern(history)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
