@@ -1756,7 +1756,7 @@ mod tests {
         ).unwrap().unwrap();
         assert!((exact_probability - 0.4).abs() < 1e-12,
             "the target is reached only when the second opponent re-raises: {exact_probability}");
-
+        
         // Compare the sampled Lazy MCCFR average against the exact full-tree
         // own-reach contribution. Opponent reach is excluded from the
         // traverser's average strategy; only the prior traverser raise
@@ -1795,6 +1795,7 @@ mod tests {
                 "target action {action}: Lazy MCCFR mean {mean}, full-tree oracle {expected_per_action}",
             );
         }
+    }
     }
 
 
@@ -2437,3 +2438,285 @@ mod tests {
         assert!((exact_inclusion_b - 0.75).abs() < 1e-12);
 
         let traversal = ThreePlayerMultiTargetAverageTraversal {
+            game: &game,
+            targets: [target_a, target_b],
+        };
+        let mut accumulated = 0_u64;
+        for seed in 1..=ITERATIONS {
+            let stats = sample_lazy_traversal(
+                &traversal, &(traversal_root.clone(), false), 3, 1, &mut store, seed,
+            ).unwrap();
+            assert_eq!(stats.average_strategy_skipped_information_sets, 0);
+            accumulated += stats.average_strategy_accumulated_information_sets;
+        }
+        // The raw accumulated-set counter is a traversal diagnostic, not
+        // the estimator oracle: it can count only the target whose sampled
+        // branch was visited. Validate the estimator itself below by checking
+        // each target's Horvitz-Thompson weighted strategy sum independently.
+        assert!(accumulated > 0, "the sampled traversal must reach target information sets");
+
+        let observed = store.strategy_sum_snapshot();
+        for (target, strategy, action_count) in [
+            (target_a, &exact_target_a_strategy, target_a_view.action_count()),
+            (target_b, &exact_target_b_strategy, target_b_view.action_count()),
+        ] {
+            let target_sum = observed.get(&target).expect("multiway target average sum");
+            for action in 0..action_count {
+                let expected = strategy[action] * ITERATIONS as f64;
+                let tolerance = expected.abs().max(1.0) * 0.03;
+                assert!(
+                    (target_sum[action] - expected).abs() < tolerance,
+                    "target {:?}, action {action}: observed HT sum {}, exact full-information expectation {}, tolerance {}",
+                    target, target_sum[action], expected, tolerance,
+                );
+            }
+        }
+    }
+
+
+    /// Four-way NLHE traversal used to verify multiway HT accumulation with
+    /// three sampled opponents before the traverser's target decisions.
+    struct FourPlayerMultiTargetAverageTraversal<'a> {
+        game: &'a NlheMccfrGame<MultiwayExactBuckets>,
+        targets: [crate::information_set::InformationSetKey; 2],
+    }
+
+    impl LazyMccfrGame for FourPlayerMultiTargetAverageTraversal<'_> {
+        type State = (NlheMccfrState, bool);
+
+        fn node(&self, state: &Self::State) -> Result<LazyMccfrNode, CfrTraversalError> {
+            if state.1 {
+                return Ok(LazyMccfrNode::Terminal { utilities: vec![0.0; 4] });
+            }
+            self.game.node(&state.0)
+        }
+
+        fn sample_chance(
+            &self,
+            state: &Self::State,
+            draw: f64,
+        ) -> Result<(Self::State, f64), CfrTraversalError> {
+            let (next, probability) = self.game.sample_chance(&state.0, draw)?;
+            Ok(((next, false), probability))
+        }
+
+        fn apply_action(
+            &self,
+            state: &Self::State,
+            action: usize,
+        ) -> Result<Self::State, CfrTraversalError> {
+            let before = self.game.node(&state.0)?;
+            let next = self.game.apply_action(&state.0, action)?;
+            let stop = matches!(
+                before,
+                LazyMccfrNode::Decision { information_set, .. }
+                    if self.targets.contains(&information_set)
+            );
+            Ok((next, stop))
+        }
+
+        fn average_strategy_inclusion_probability_with_store(
+            &self,
+            root: &Self::State,
+            information_set: crate::information_set::InformationSetKey,
+            traverser: usize,
+            store: &InformationSetStore,
+        ) -> Result<Option<f64>, CfrTraversalError> {
+            let cutoff = if information_set == self.targets[0] {
+                self.targets[1]
+            } else if information_set == self.targets[1] {
+                self.targets[0]
+            } else {
+                return self.game.average_strategy_inclusion_probability_with_store(
+                    &root.0, information_set, traverser, store,
+                );
+            };
+            let oracle = FourPlayerMultiTargetInclusionOracle {
+                game: self.game,
+                cutoff,
+            };
+            crate::lazy_mccfr::exact_traversal_inclusion_probability(
+                &oracle, &root.0, traverser, information_set, store, true,
+            )
+        }
+    }
+
+    struct FourPlayerMultiTargetInclusionOracle<'a> {
+        game: &'a NlheMccfrGame<MultiwayExactBuckets>,
+        cutoff: crate::information_set::InformationSetKey,
+    }
+
+    impl LazyMccfrGame for FourPlayerMultiTargetInclusionOracle<'_> {
+        type State = NlheMccfrState;
+
+        fn node(&self, state: &Self::State) -> Result<LazyMccfrNode, CfrTraversalError> {
+            match self.game.node(state)? {
+                LazyMccfrNode::Decision { information_set, .. }
+                    if information_set == self.cutoff =>
+                    Ok(LazyMccfrNode::Terminal { utilities: vec![0.0; 4] }),
+                node => Ok(node),
+            }
+        }
+
+        fn sample_chance(
+            &self,
+            state: &Self::State,
+            draw: f64,
+        ) -> Result<(Self::State, f64), CfrTraversalError> {
+            self.game.sample_chance(state, draw)
+        }
+
+        fn apply_action(
+            &self,
+            state: &Self::State,
+            action: usize,
+        ) -> Result<Self::State, CfrTraversalError> {
+            self.game.apply_action(state, action)
+        }
+    }
+
+    #[test]
+    fn four_player_multi_target_lazy_average_matches_exact_ht_oracle() {
+        const ITERATIONS: u64 = 30_000;
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 4;
+        let (game, mut state) =
+            NlheMccfrGame::new(config, 2, &[], MultiwayExactBuckets).unwrap();
+
+        // Button 2 gives the flop action order 3 -> 0 -> 1 -> 2.
+        for _ in 0..8 {
+            if state.betting.is_complete() { break; }
+            state = game.sample_chance(&state, 0.0).unwrap().0;
+        }
+        // Finish any remaining private-card chance outcomes before preflop action.
+        while matches!(game.node(&state).unwrap(), LazyMccfrNode::Chance) {
+            state = game.sample_chance(&state, 0.0).unwrap().0;
+        }
+        for _ in 0..12 {
+            if state.betting.is_complete() { break; }
+            let view = game.decision_view(&state).unwrap();
+            let action = view.actions().iter()
+                .position(|action| *action == PlayerAction::Call)
+                .or_else(|| view.actions().iter()
+                    .position(|action| *action == PlayerAction::Check))
+                .expect("four-way preflop call/check action");
+            state = game.apply_action(&state, action).unwrap();
+        }
+        assert!(state.betting.is_complete());
+        while state.deal.board().len() < 3 {
+            state = game.sample_chance(&state, 0.0).unwrap().0;
+        }
+        let traversal_root = state.clone();
+
+        let first = game.decision_view(&state).unwrap();
+        assert_eq!(first.player, 3);
+        let first_check = first.actions().iter()
+            .position(|action| *action == PlayerAction::Check)
+            .expect("first opponent check");
+        let first_bet = first.actions().iter()
+            .position(|action| matches!(action, PlayerAction::BetTo(_)))
+            .expect("first opponent bet");
+        let after_first_check = game.apply_action(&state, first_check).unwrap();
+        let second_check_view = game.decision_view(&after_first_check).unwrap();
+        assert_eq!(second_check_view.player, 0);
+        let second_check = second_check_view.actions().iter()
+            .position(|action| *action == PlayerAction::Check)
+            .expect("second opponent check");
+        let after_second_check = game.apply_action(&after_first_check, second_check).unwrap();
+        let third_check_view = game.decision_view(&after_second_check).unwrap();
+        assert_eq!(third_check_view.player, 1);
+        let third_check = third_check_view.actions().iter()
+            .position(|action| *action == PlayerAction::Check)
+            .expect("third opponent check");
+        let after_three_checks = game.apply_action(&after_second_check, third_check).unwrap();
+        let target_a_view = game.decision_view(&after_three_checks).unwrap();
+        assert_eq!(target_a_view.player, 2);
+        let target_a = target_a_view.information_set;
+
+        let after_first_bet = game.apply_action(&state, first_bet).unwrap();
+        let second_bet_view = game.decision_view(&after_first_bet).unwrap();
+        assert_eq!(second_bet_view.player, 0);
+        let second_call = second_bet_view.actions().iter()
+            .position(|action| *action == PlayerAction::Call)
+            .expect("second opponent can call ordinary bet");
+        let after_second_call = game.apply_action(&after_first_bet, second_call).unwrap();
+        let third_call_view = game.decision_view(&after_second_call).unwrap();
+        assert_eq!(third_call_view.player, 1);
+        let third_call = third_call_view.actions().iter()
+            .position(|action| *action == PlayerAction::Call)
+            .expect("third opponent can call ordinary bet");
+        let after_three_way_call = game.apply_action(&after_second_call, third_call).unwrap();
+        let target_b_view = game.decision_view(&after_three_way_call).unwrap();
+        assert_eq!(target_b_view.player, 2);
+        let target_b = target_b_view.information_set;
+        assert_ne!(target_a, target_b);
+
+        let mut store = InformationSetStore::new();
+        let mut first_policy = vec![0.0; first.action_count()];
+        first_policy[first_check] = 1.0;
+        first_policy[first_bet] = 3.0;
+        store.add_regret_deltas(first.information_set, &first_policy).unwrap();
+
+        for (view, action) in [
+            (&second_check_view, second_check),
+            (&third_check_view, third_check),
+            (&second_bet_view, second_call),
+            (&third_call_view, third_call),
+        ] {
+            let mut policy = vec![0.0; view.action_count()];
+            policy[action] = 1.0;
+            store.add_regret_deltas(view.information_set, &policy).unwrap();
+        }
+
+        let mut target_a_regrets = vec![0.0; target_a_view.action_count()];
+        target_a_regrets[0] = 1.0;
+        target_a_regrets[1] = 3.0;
+        store.add_regret_deltas(target_a, &target_a_regrets).unwrap();
+        let mut target_b_regrets = vec![0.0; target_b_view.action_count()];
+        target_b_regrets[0] = 3.0;
+        target_b_regrets[1] = 1.0;
+        store.add_regret_deltas(target_b, &target_b_regrets).unwrap();
+
+        let strategy_a = store.current_strategy_if_present(target_a).unwrap();
+        let strategy_b = store.current_strategy_if_present(target_b).unwrap();
+        let oracle_a = FourPlayerMultiTargetInclusionOracle { game: &game, cutoff: target_b };
+        let oracle_b = FourPlayerMultiTargetInclusionOracle { game: &game, cutoff: target_a };
+        let inclusion_a = crate::lazy_mccfr::exact_traversal_inclusion_probability(
+            &oracle_a, &traversal_root, 2, target_a, &store, true,
+        ).unwrap().expect("four-way target A inclusion");
+        let inclusion_b = crate::lazy_mccfr::exact_traversal_inclusion_probability(
+            &oracle_b, &traversal_root, 2, target_b, &store, true,
+        ).unwrap().expect("four-way target B inclusion");
+        assert!((inclusion_a - 0.25).abs() < 1e-12);
+        assert!((inclusion_b - 0.75).abs() < 1e-12);
+
+        let traversal = FourPlayerMultiTargetAverageTraversal {
+            game: &game,
+            targets: [target_a, target_b],
+        };
+        for seed in 1..=ITERATIONS {
+            let stats = sample_lazy_traversal(
+                &traversal, &(traversal_root.clone(), false), 4, 2, &mut store, seed,
+            ).unwrap();
+            assert_eq!(stats.average_strategy_skipped_information_sets, 0);
+        }
+
+        let observed = store.strategy_sum_snapshot();
+        for (target, strategy, action_count) in [
+            (target_a, &strategy_a, target_a_view.action_count()),
+            (target_b, &strategy_b, target_b_view.action_count()),
+        ] {
+            let target_sum = observed.get(&target).expect("four-way target average sum");
+            for action in 0..action_count {
+                let expected = strategy[action] * ITERATIONS as f64;
+                let tolerance = expected.abs().max(1.0) * 0.03;
+                assert!(
+                    (target_sum[action] - expected).abs() < tolerance,
+                    "target {:?}, action {action}: observed HT sum {}, expected {}, tolerance {}",
+                    target, target_sum[action], expected, tolerance,
+                );
+            }
+        }
+    }
+
+}
