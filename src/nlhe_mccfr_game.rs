@@ -8,7 +8,7 @@ use crate::betting_round::{
 };
 use crate::cfr_traversal::CfrTraversalError;
 use crate::hand_setup::{initialize_hand, HandSetupError};
-use crate::lazy_mccfr::{LazyMccfrGame, LazyMccfrNode};
+use crate::lazy_mccfr::{exact_traversal_inclusion_probability, LazyMccfrGame, LazyMccfrNode};
 use crate::information_set::InformationSetStore;
 use crate::nlhe::{
     NlheConfig, NlheLazyDealError, NlheLazyDealState, NlheDealPhase,
@@ -20,7 +20,6 @@ use crate::nlhe_mccfr::{
 use crate::card::Card;
 use crate::showdown::settle_showdown;
 use crate::street::Street;
-use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NlheMccfrInitError {
@@ -182,149 +181,6 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
 }
 
 
-/// One exact outcome of sampled-opponent decisions made during a traversal.
-/// The action map is shared across traverser branches, matching Lazy MCCFR.
-#[derive(Clone)]
-struct InclusionEnumerationOutcome {
-    sampled_actions: HashMap<crate::information_set::InformationSetKey, usize>,
-    probability: f64,
-    hit: bool,
-}
-
-/// Enumerate a single postflop betting-round traversal. Traverser actions are
-/// expanded; each opponent information set is sampled once and reused.
-/// Chance nodes are unsupported because the root must already contain the
-/// dealt cards for the current street.
-fn enumerate_postflop_inclusion_outcomes<A: NlheInformationSetAbstraction>(
-    game: &NlheMccfrGame<A>,
-    state: &NlheMccfrState,
-    traverser: usize,
-    target: crate::information_set::InformationSetKey,
-    store: &InformationSetStore,
-    outcomes: Vec<InclusionEnumerationOutcome>,
-) -> Result<Option<Vec<InclusionEnumerationOutcome>>, CfrTraversalError> {
-    const MAX_OUTCOMES: usize = 100_000;
-    if outcomes.iter().all(|outcome| outcome.hit) {
-        return Ok(Some(outcomes));
-    }
-    if outcomes.len() > MAX_OUTCOMES {
-        return Ok(None);
-    }
-
-    match game.node(state)? {
-        LazyMccfrNode::Terminal { .. } => Ok(Some(outcomes)),
-        // A completed betting round advances the board to a later street; a
-        // target key includes its street, so this branch cannot hit a target
-        // on the root street. No future-street decisions are enumerated here.
-        LazyMccfrNode::Chance => Ok(Some(outcomes)),
-        LazyMccfrNode::Decision { player, information_set, action_count } => {
-            if action_count == 0 {
-                return Err(CfrTraversalError::EmptyDecisionActions);
-            }
-            if player == traverser {
-                if information_set == target {
-                    let mut hit_outcomes = outcomes;
-                    for outcome in &mut hit_outcomes {
-                        outcome.hit = true;
-                    }
-                    return Ok(Some(hit_outcomes));
-                }
-
-                // Process traverser sibling branches in order, threading the
-                // same sampled-action assignments through all branches.
-                let mut current = outcomes;
-                for action in 0..action_count {
-                    if current.iter().all(|outcome| outcome.hit) {
-                        break;
-                    }
-                    let child = game.apply_action(state, action)?;
-                    current = match enumerate_postflop_inclusion_outcomes(
-                        game, &child, traverser, target, store, current,
-                    )? {
-                        Some(next) => next,
-                        None => return Ok(None),
-                    };
-                    if current.len() > MAX_OUTCOMES {
-                        return Ok(None);
-                    }
-                }
-                Ok(Some(current))
-            } else {
-                let strategy = store.current_strategy_or_uniform(information_set, action_count)
-                    .map_err(CfrTraversalError::InformationSet)?;
-                let mut expanded = Vec::new();
-
-                for outcome in outcomes {
-                    if outcome.hit {
-                        expanded.push(outcome);
-                        continue;
-                    }
-
-                    if let Some(&selected) = outcome.sampled_actions.get(&information_set) {
-                        if selected >= action_count {
-                            return Err(CfrTraversalError::InformationSetPlayerMismatch);
-                        }
-                        let child = game.apply_action(state, selected)?;
-                        let next = match enumerate_postflop_inclusion_outcomes(
-                            game, &child, traverser, target, store, vec![outcome],
-                        )? {
-                            Some(next) => next,
-                            None => return Ok(None),
-                        };
-                        expanded.extend(next);
-                    } else {
-                        for (action, action_probability) in strategy.iter().copied().enumerate() {
-                            if action_probability <= 0.0 {
-                                continue;
-                            }
-                            let child = game.apply_action(state, action)?;
-                            let mut branch = outcome.clone();
-                            branch.sampled_actions.insert(information_set, action);
-                            branch.probability *= action_probability;
-                            let next = match enumerate_postflop_inclusion_outcomes(
-                                game, &child, traverser, target, store, vec![branch],
-                            )? {
-                                Some(next) => next,
-                                None => return Ok(None),
-                            };
-                            expanded.extend(next);
-                            if expanded.len() > MAX_OUTCOMES {
-                                return Ok(None);
-                            }
-                        }
-                    }
-                }
-                Ok(Some(expanded))
-            }
-        }
-    }
-}
-
-fn exact_postflop_traversal_inclusion_probability<A: NlheInformationSetAbstraction>(
-    game: &NlheMccfrGame<A>,
-    root: &NlheMccfrState,
-    traverser: usize,
-    target: crate::information_set::InformationSetKey,
-    store: &InformationSetStore,
-) -> Result<Option<f64>, CfrTraversalError> {
-    let initial = InclusionEnumerationOutcome {
-        sampled_actions: HashMap::new(),
-        probability: 1.0,
-        hit: false,
-    };
-    let outcomes = match enumerate_postflop_inclusion_outcomes(
-        game, root, traverser, target, store, vec![initial],
-    )? {
-        Some(outcomes) => outcomes,
-        None => return Ok(None),
-    };
-    let probability: f64 = outcomes.iter()
-        .filter(|outcome| outcome.hit)
-        .map(|outcome| outcome.probability)
-        .sum();
-    if probability <= 0.0 { Ok(None) } else { Ok(Some(probability)) }
-}
-
 impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
     type State = NlheMccfrState;
 
@@ -467,8 +323,8 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             && root.betting.current_player() != Some(traverser)
             && root.deal.board().len() >= 3
         {
-            return exact_postflop_traversal_inclusion_probability(
-                self, root, traverser, information_set, store,
+            return exact_traversal_inclusion_probability(
+                self, root, traverser, information_set, store, true,
             );
         }
 
