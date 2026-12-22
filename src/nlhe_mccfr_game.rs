@@ -1374,6 +1374,8 @@ mod tests {
         game: &'a NlheMccfrGame<A>,
         continue_through: crate::information_set::InformationSetKey,
         continue_action: usize,
+        opponent_continue_through: crate::information_set::InformationSetKey,
+        opponent_continue_action: usize,
         stop_after: crate::information_set::InformationSetKey,
     }
 
@@ -1410,6 +1412,9 @@ mod tests {
                     if information_set == self.stop_after => true,
                 LazyMccfrNode::Decision { player: 0, information_set, .. }
                     if information_set == self.continue_through => action != self.continue_action,
+                LazyMccfrNode::Decision { player: 1, information_set, .. }
+                    if information_set == self.opponent_continue_through =>
+                        action != self.opponent_continue_action,
                 LazyMccfrNode::Decision { player: 0, .. } => true,
                 _ => false,
             };
@@ -1506,6 +1511,8 @@ mod tests {
             game: &game,
             continue_through: first_traverser.information_set,
             continue_action: first_raise,
+            opponent_continue_through: second_opponent.information_set,
+            opponent_continue_action: second_raise,
             stop_after: target,
         };
         for seed in 1..=SAMPLES {
