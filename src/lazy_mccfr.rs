@@ -976,6 +976,105 @@ mod tests {
         }
     }
 
+    struct SequentialOpponentSamplingAverageGame;
+
+    impl LazyMccfrGame for SequentialOpponentSamplingAverageGame {
+        type State = u8;
+
+        fn node(&self, state: &u8) -> Result<LazyMccfrNode, CfrTraversalError> {
+            Ok(match state {
+                0 => LazyMccfrNode::Decision {
+                    player: 0,
+                    information_set: key(0, 244),
+                    action_count: 2,
+                },
+                1 => LazyMccfrNode::Decision {
+                    player: 1,
+                    information_set: key(1, 245),
+                    action_count: 2,
+                },
+                2 => LazyMccfrNode::Decision {
+                    player: 2,
+                    information_set: key(2, 246),
+                    action_count: 2,
+                },
+                3 => LazyMccfrNode::Decision {
+                    player: 0,
+                    information_set: key(0, 247),
+                    action_count: 2,
+                },
+                4 | 5 | 6 => LazyMccfrNode::Terminal { utilities: vec![0.0, 0.0, 0.0] },
+                _ => return Err(CfrTraversalError::InvalidDecisionPlayer),
+            })
+        }
+
+        fn sample_chance(&self, _: &u8, _: f64) -> Result<(u8, f64), CfrTraversalError> {
+            Err(CfrTraversalError::InvalidChanceOutcomes)
+        }
+
+        fn apply_action(&self, state: &u8, action: usize) -> Result<u8, CfrTraversalError> {
+            match (*state, action) {
+                (0, 0) => Ok(1),
+                (0, 1) => Ok(4),
+                (1, 0) => Ok(2),
+                (1, 1) => Ok(5),
+                (2, 0) => Ok(3),
+                (2, 1) => Ok(6),
+                (3, 0 | 1) => Ok(6),
+                _ => Err(CfrTraversalError::EmptyDecisionActions),
+            }
+        }
+
+        fn average_strategy_inclusion_probability(
+            &self,
+            _: &u8,
+            information_set: InformationSetKey,
+            traverser: usize,
+        ) -> Result<Option<f64>, CfrTraversalError> {
+            if traverser == 0 && information_set == key(0, 247) {
+                // The target is reached only after two distinct opponent
+                // information sets choose their first actions: 0.5 * 0.25.
+                Ok(Some(0.125))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    #[test]
+    fn average_strategy_ht_handles_sequential_distinct_opponent_sampling() {
+        let target = key(0, 247);
+        let opponent_one = key(1, 245);
+        let opponent_two = key(2, 246);
+        let iterations = 40_000_u64;
+        let mut sampled = InformationSetStore::new();
+        sampled.add_regret_deltas(opponent_one, &[1.0, 1.0]).unwrap();
+        sampled.add_regret_deltas(opponent_two, &[1.0, 3.0]).unwrap();
+
+        for seed in 1..=iterations {
+            sample_lazy_traversal(
+                &SequentialOpponentSamplingAverageGame,
+                &0,
+                3,
+                0,
+                &mut sampled,
+                seed,
+            ).unwrap();
+        }
+
+        let snapshot = sampled.strategy_sum_snapshot();
+        let observed = snapshot.get(&target).expect("target information set should be sampled");
+        // The target's own reach is 0.5 from the traverser's root action.
+        // Exact full-tree contribution per action is 0.5 * 0.5 = 0.25.
+        let expected = iterations as f64 * 0.25;
+        for (action, value) in observed.iter().enumerate() {
+            assert!(
+                (value - expected).abs() / expected < 0.06,
+                "action {action}: observed {value}, expected {expected}"
+            );
+        }
+    }
+
     struct NestedSamplingAverageGame;
 
     impl LazyMccfrGame for NestedSamplingAverageGame {
