@@ -62,6 +62,19 @@ pub trait LazyMccfrGame {
     ) -> Result<Option<f64>, CfrTraversalError> {
         Ok(None)
     }
+
+    /// Store-aware extension for exact inclusion estimators whose probability
+    /// depends on the current regret-matched policies at sampled opponent
+    /// information sets. Existing adapters retain their previous behavior.
+    fn average_strategy_inclusion_probability_with_store(
+        &self,
+        root: &Self::State,
+        information_set: InformationSetKey,
+        traverser: usize,
+        _store: &InformationSetStore,
+    ) -> Result<Option<f64>, CfrTraversalError> {
+        self.average_strategy_inclusion_probability(root, information_set, traverser)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -204,7 +217,7 @@ fn walk<G: LazyMccfrGame>(
                     }
                 } else {
                     averaged_information_sets.insert(information_set, own_reach);
-                    match game.average_strategy_inclusion_probability(root, information_set, traverser)? {
+                    match game.average_strategy_inclusion_probability_with_store(\n                        root, information_set, traverser, store,\n                    )? {
                         Some(inclusion_probability) => {
                             if !inclusion_probability.is_finite()
                                 || inclusion_probability <= 0.0
@@ -430,6 +443,73 @@ mod tests {
                 Ok(None)
             }
         }
+    }
+
+    struct StoreAwareInclusionGame;
+
+    impl LazyMccfrGame for StoreAwareInclusionGame {
+        type State = u8;
+
+        fn node(&self, state: &u8) -> Result<LazyMccfrNode, CfrTraversalError> {
+            Ok(match state {
+                0 => LazyMccfrNode::Decision {
+                    player: 1,
+                    information_set: key(1, 901),
+                    action_count: 2,
+                },
+                1 => LazyMccfrNode::Decision {
+                    player: 0,
+                    information_set: key(0, 902),
+                    action_count: 2,
+                },
+                2 | 3 => LazyMccfrNode::Terminal { utilities: vec![0.0, 0.0] },
+                _ => return Err(CfrTraversalError::InvalidDecisionPlayer),
+            })
+        }
+
+        fn sample_chance(&self, _: &u8, _: f64) -> Result<(u8, f64), CfrTraversalError> {
+            Err(CfrTraversalError::InvalidChanceOutcomes)
+        }
+
+        fn apply_action(&self, state: &u8, action: usize) -> Result<u8, CfrTraversalError> {
+            match (*state, action) {
+                (0, 0) => Ok(1),
+                (0, 1) => Ok(2),
+                (1, 0) => Ok(2),
+                (1, 1) => Ok(3),
+                _ => Err(CfrTraversalError::EmptyDecisionActions),
+            }
+        }
+
+        fn average_strategy_inclusion_probability_with_store(
+            &self,
+            _: &u8,
+            information_set: InformationSetKey,
+            traverser: usize,
+            store: &InformationSetStore,
+        ) -> Result<Option<f64>, CfrTraversalError> {
+            if traverser != 0 || information_set != key(0, 902) {
+                return Ok(None);
+            }
+            let opponent_strategy = store.current_strategy_if_present(key(1, 901))
+                .ok_or(CfrTraversalError::InvalidAverageStrategyInclusionProbability)?;
+            Ok(Some(opponent_strategy[0]))
+        }
+    }
+
+    #[test]
+    fn store_aware_inclusion_probability_can_read_sampled_opponent_policy() {
+        let mut store = InformationSetStore::new();
+        store.add_regret_deltas(key(1, 901), &[1.0, 0.0]).unwrap();
+
+        let stats = sample_lazy_traversal(
+            &StoreAwareInclusionGame, &0, 2, 0, &mut store, 17,
+        ).unwrap();
+
+        assert_eq!(stats.average_strategy_accumulated_information_sets, 1);
+        assert_eq!(stats.average_strategy_skipped_information_sets, 0);
+        assert_eq!(store.current_strategy_if_present(key(1, 901)), Some(vec![1.0, 0.0]));
+        assert_eq!(store.strategy_sum_snapshot()[&key(0, 902)], vec![0.5, 0.5]);
     }
 
     #[test]
