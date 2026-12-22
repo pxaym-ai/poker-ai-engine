@@ -402,6 +402,73 @@ mod tests {
         }
     }
 
+    struct MultiHistoryAverageGame;
+
+    impl LazyMccfrGame for MultiHistoryAverageGame {
+        type State = u8;
+
+        fn node(&self, state: &u8) -> Result<LazyMccfrNode, CfrTraversalError> {
+            Ok(match state {
+                0 => LazyMccfrNode::Chance,
+                1 | 2 => LazyMccfrNode::Decision {
+                    player: 0,
+                    information_set: key(0, 201),
+                    action_count: 2,
+                },
+                3 => LazyMccfrNode::Terminal { utilities: vec![1.0, -1.0] },
+                4 => LazyMccfrNode::Terminal { utilities: vec![-1.0, 1.0] },
+                _ => return Err(CfrTraversalError::InvalidDecisionPlayer),
+            })
+        }
+
+        fn sample_chance(&self, _: &u8, draw: f64) -> Result<(u8, f64), CfrTraversalError> {
+            if draw < 0.25 { Ok((1, 0.25)) } else { Ok((2, 0.75)) }
+        }
+
+        fn apply_action(&self, _: &u8, action: usize) -> Result<u8, CfrTraversalError> {
+            match action {
+                0 => Ok(3),
+                1 => Ok(4),
+                _ => Err(CfrTraversalError::EmptyDecisionActions),
+            }
+        }
+
+        fn average_strategy_inclusion_probability(
+            &self,
+            _: &u8,
+            information_set: InformationSetKey,
+            traverser: usize,
+        ) -> Result<Option<f64>, CfrTraversalError> {
+            if traverser == 0 && information_set == key(0, 201) {
+                // Both mutually exclusive chance histories reach this same
+                // information set. The inclusion event is their union:
+                // 0.25 + 0.75 = 1.0, not either branch probability alone.
+                Ok(Some(1.0))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    #[test]
+    fn shared_information_set_uses_union_inclusion_probability_across_histories() {
+        let info = key(0, 201);
+        let iterations = 2_000_u64;
+        let mut sampled = InformationSetStore::new();
+        for seed in 1..=iterations {
+            sample_lazy_traversal(&MultiHistoryAverageGame, &0, 2, 0, &mut sampled, seed).unwrap();
+        }
+
+        // Exact full-tree averaging registers this information set once per
+        // iteration with own-reach weight 1.0, even though two chance
+        // histories contain it. The sampled estimator must match that total.
+        let observed = sampled.strategy_sum_snapshot()[&info].clone();
+        for value in observed {
+            assert!((value - iterations as f64 * 0.5).abs() < 1e-9,
+                "observed {value}, expected {}", iterations as f64 * 0.5);
+        }
+    }
+
     #[test]
     fn lazy_average_strategy_skips_when_inclusion_probability_is_unknown() {
         let mut store = InformationSetStore::new();
