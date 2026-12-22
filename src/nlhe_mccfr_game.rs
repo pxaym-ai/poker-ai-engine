@@ -197,7 +197,14 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
 
         // The final card of a street closes its deal phase. Start a fresh
         // betting round only when at least two non-folded players can act.
-        if !dealing_hole_cards && matches!(next.deal.board().len(), 3 | 4 | 5) {
+        let just_dealt_community_card = matches!(
+            state.deal.phase(),
+            NlheDealPhase::Flop | NlheDealPhase::Turn | NlheDealPhase::River
+        );
+        if !dealing_hole_cards
+            && just_dealt_community_card
+            && matches!(next.deal.board().len(), 3 | 4 | 5)
+        {
             let actionable: Vec<usize> = next.betting.players().iter().enumerate()
                 .filter_map(|(seat, player)| {
                     (!player.folded && !player.all_in).then_some(seat)
@@ -345,7 +352,9 @@ mod tests {
         let view = game.decision_view(&state).unwrap();
         let check = view.actions().iter().position(|action| *action == PlayerAction::Check).unwrap();
         state = game.apply_action(&state, check).unwrap();
-        assert_eq!(game.node(&state), Err(CfrTraversalError::InvalidGameState));
+        // A live multiway hand advances to chance dealing; it is not a
+        // terminal node and must not receive fabricated utility.
+        assert_eq!(game.node(&state).unwrap(), LazyMccfrNode::Chance);
     }
 
     #[test]
