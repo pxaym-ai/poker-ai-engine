@@ -6,7 +6,7 @@
 
 use crate::betting_round::{BettingRoundError, BettingRoundState, PlayerAction};
 use crate::card::Card;
-use crate::information_set::{intern_betting_history, BettingHistoryEventKey, InformationSetKey};
+use crate::information_set::{intern_betting_history, BettingHistoryEventKey, BettingHistoryInterner, InformationSetKey};
 use crate::nlhe::{PublicGameState, PublicStateError};
 use crate::street::Street;
 
