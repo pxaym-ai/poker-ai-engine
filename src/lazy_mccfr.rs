@@ -90,6 +90,157 @@ pub struct LazyTraversalStats {
     pub average_strategy_skipped_information_sets: u64,
 }
 
+
+/// One exact outcome of the opponent sample assignments made during a
+/// traversal. The action map is shared across traverser branches, matching
+/// the per-pass sampled-action cache used by Lazy MCCFR.
+#[derive(Clone)]
+struct InclusionEnumerationOutcome {
+    sampled_actions: HashMap<InformationSetKey, usize>,
+    probability: f64,
+    hit: bool,
+}
+
+/// Enumerate the exact probability that one external-sampling traversal visits
+/// a target information set. Traverser actions are expanded; each opponent
+/// information set is sampled once and its action is reused on later visits.
+/// When `ignore_chance_nodes` is true, the caller must guarantee that chance
+/// successors cannot contain the target (for example, a fixed-street NLHE
+/// target rooted after the board for that street has been dealt).
+pub(crate) fn exact_traversal_inclusion_probability<G: LazyMccfrGame>(
+    game: &G,
+    root: &G::State,
+    traverser: usize,
+    target: InformationSetKey,
+    store: &InformationSetStore,
+    ignore_chance_nodes: bool,
+) -> Result<Option<f64>, CfrTraversalError> {
+    let initial = InclusionEnumerationOutcome {
+        sampled_actions: HashMap::new(),
+        probability: 1.0,
+        hit: false,
+    };
+    let outcomes = match enumerate_inclusion_outcomes(
+        game, root, traverser, target, store, vec![initial], ignore_chance_nodes,
+    )? {
+        Some(outcomes) => outcomes,
+        None => return Ok(None),
+    };
+    let probability: f64 = outcomes.iter()
+        .filter(|outcome| outcome.hit)
+        .map(|outcome| outcome.probability)
+        .sum();
+    if probability <= 0.0 { Ok(None) } else { Ok(Some(probability)) }
+}
+
+fn enumerate_inclusion_outcomes<G: LazyMccfrGame>(
+    game: &G,
+    state: &G::State,
+    traverser: usize,
+    target: InformationSetKey,
+    store: &InformationSetStore,
+    outcomes: Vec<InclusionEnumerationOutcome>,
+    ignore_chance_nodes: bool,
+) -> Result<Option<Vec<InclusionEnumerationOutcome>>, CfrTraversalError> {
+    const MAX_OUTCOMES: usize = 100_000;
+    if outcomes.iter().all(|outcome| outcome.hit) {
+        return Ok(Some(outcomes));
+    }
+    if outcomes.len() > MAX_OUTCOMES {
+        return Ok(None);
+    }
+
+    match game.node(state)? {
+        LazyMccfrNode::Terminal { .. } => Ok(Some(outcomes)),
+        LazyMccfrNode::Chance => {
+            if ignore_chance_nodes { Ok(Some(outcomes)) } else { Ok(None) }
+        }
+        LazyMccfrNode::Decision { player, information_set, action_count } => {
+            if player >= 9 || action_count == 0 {
+                return Err(CfrTraversalError::EmptyDecisionActions);
+            }
+            if information_set.player as usize != player {
+                return Err(CfrTraversalError::InformationSetPlayerMismatch);
+            }
+            if player == traverser {
+                if information_set == target {
+                    let mut hit_outcomes = outcomes;
+                    for outcome in &mut hit_outcomes {
+                        outcome.hit = true;
+                    }
+                    return Ok(Some(hit_outcomes));
+                }
+
+                // Process traverser sibling branches in order, threading the
+                // same sampled-action assignments through all of them.
+                let mut current = outcomes;
+                for action in 0..action_count {
+                    if current.iter().all(|outcome| outcome.hit) {
+                        break;
+                    }
+                    let child = game.apply_action(state, action)?;
+                    current = match enumerate_inclusion_outcomes(
+                        game, &child, traverser, target, store, current, ignore_chance_nodes,
+                    )? {
+                        Some(next) => next,
+                        None => return Ok(None),
+                    };
+                    if current.len() > MAX_OUTCOMES {
+                        return Ok(None);
+                    }
+                }
+                Ok(Some(current))
+            } else {
+                let strategy = store.current_strategy_or_uniform(information_set, action_count)
+                    .map_err(CfrTraversalError::InformationSet)?;
+                let mut expanded = Vec::new();
+
+                for outcome in outcomes {
+                    if outcome.hit {
+                        expanded.push(outcome);
+                        continue;
+                    }
+
+                    if let Some(&selected) = outcome.sampled_actions.get(&information_set) {
+                        if selected >= action_count {
+                            return Err(CfrTraversalError::InformationSetPlayerMismatch);
+                        }
+                        let child = game.apply_action(state, selected)?;
+                        let next = match enumerate_inclusion_outcomes(
+                            game, &child, traverser, target, store, vec![outcome], ignore_chance_nodes,
+                        )? {
+                            Some(next) => next,
+                            None => return Ok(None),
+                        };
+                        expanded.extend(next);
+                    } else {
+                        for (action, action_probability) in strategy.iter().copied().enumerate() {
+                            if action_probability <= 0.0 {
+                                continue;
+                            }
+                            let child = game.apply_action(state, action)?;
+                            let mut branch = outcome.clone();
+                            branch.sampled_actions.insert(information_set, action);
+                            branch.probability *= action_probability;
+                            let next = match enumerate_inclusion_outcomes(
+                                game, &child, traverser, target, store, vec![branch], ignore_chance_nodes,
+                            )? {
+                                Some(next) => next,
+                                None => return Ok(None),
+                            };
+                            expanded.extend(next);
+                            if expanded.len() > MAX_OUTCOMES {
+                                return Ok(None);
+                            }
+                        }
+                    }
+                }
+                Ok(Some(expanded))
+            }
+        }
+    }
+}
+
 /// Run one external-sampling traversal for a single traverser. This is the
 /// traverser pass. Average-strategy accumulation is enabled only when the game
 /// adapter supplies the exact inclusion probability for the information set;
