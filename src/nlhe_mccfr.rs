@@ -6,7 +6,7 @@
 
 use crate::betting_round::{BettingRoundError, BettingRoundState, PlayerAction};
 use crate::card::Card;
-use crate::information_set::{intern_betting_history, BettingHistoryEventKey, BettingHistoryInterner, InformationSetKey};
+use crate::information_set::{intern_betting_history, BettingHistoryEventKey, BettingHistoryInterner, InformationSetKey, InformationSetStore};
 use crate::nlhe::{PublicGameState, PublicStateError};
 use crate::street::Street;
 
@@ -359,6 +359,44 @@ pub struct NlheDecisionView {
     actions: Vec<PlayerAction>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NlhePolicyAction {
+    pub action: PlayerAction,
+    pub probability: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NlhePolicyError {
+    ActionCountMismatch,
+    InvalidAverageStrategy,
+}
+
+/// Map an actually accumulated average strategy onto the exact legal actions
+/// in this decision view. Returns None when the information set has not yet
+/// received average-strategy weight; it deliberately does not substitute the
+/// current regret-matched or uniform fallback policy.
+pub fn average_policy_for_decision(
+    view: &NlheDecisionView,
+    store: &InformationSetStore,
+) -> Result<Option<Vec<NlhePolicyAction>>, NlhePolicyError> {
+    let Some(probabilities) = store.average_strategy_if_accumulated(view.information_set) else {
+        return Ok(None);
+    };
+    if probabilities.len() != view.action_count() {
+        return Err(NlhePolicyError::ActionCountMismatch);
+    }
+    let total: f64 = probabilities.iter().sum();
+    if probabilities.iter().any(|probability| {
+        !probability.is_finite() || !(0.0..=1.0).contains(probability)
+    }) || !total.is_finite() || (total - 1.0).abs() > 1e-9 {
+        return Err(NlhePolicyError::InvalidAverageStrategy);
+    }
+
+    Ok(Some(view.actions.iter().copied().zip(probabilities)
+        .map(|(action, probability)| NlhePolicyAction { action, probability })
+        .collect()))
+}
+
 impl NlheDecisionView {
     pub fn action_count(&self) -> usize { self.actions.len() }
     pub fn actions(&self) -> &[PlayerAction] { &self.actions }
@@ -617,4 +655,55 @@ mod tests {
         assert_eq!(betting.players()[0].committed_this_street_bb, 1.0);
         assert_eq!(betting.current_player(), Some(1));
     }
+    #[test]
+    fn average_policy_maps_accumulated_strategy_to_exact_legal_actions() {
+        let observation = NlhePlayerObservation::new(
+            0,
+            [card(Rank::Ace, Suit::Spades), card(Rank::King, Suit::Spades)],
+            public_state(),
+        ).unwrap();
+        let betting = BettingRoundState::new(
+            public_state().players, 0, 0, 1.5, 1.0, 1.0,
+        ).unwrap();
+        let abstraction = ExactPrivateHandAbstraction::new(ObservationOnlyBuckets);
+        let view = observation.abstracted_decision_view(&betting, &abstraction).unwrap();
+        let mut store = InformationSetStore::new();
+
+        assert_eq!(average_policy_for_decision(&view, &store).unwrap(), None);
+
+        let probabilities = (1..=view.action_count())
+            .map(|weight| weight as f64)
+            .collect::<Vec<_>>();
+        let total: f64 = probabilities.iter().sum();
+        let normalized = probabilities.iter().map(|weight| weight / total).collect::<Vec<_>>();
+        store.accumulate_strategy_distribution(view.information_set, &normalized, 1.0).unwrap();
+
+        let policy = average_policy_for_decision(&view, &store).unwrap().unwrap();
+        assert_eq!(policy.len(), view.action_count());
+        for (index, item) in policy.iter().enumerate() {
+            assert_eq!(item.action, view.action(index).unwrap());
+            assert!((item.probability - normalized[index]).abs() < 1e-12);
+        }
+        assert!((policy.iter().map(|item| item.probability).sum::<f64>() - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn average_policy_rejects_store_action_count_drift() {
+        let observation = NlhePlayerObservation::new(
+            0,
+            [card(Rank::Ace, Suit::Spades), card(Rank::King, Suit::Spades)],
+            public_state(),
+        ).unwrap();
+        let betting = BettingRoundState::new(
+            public_state().players, 0, 0, 1.5, 1.0, 1.0,
+        ).unwrap();
+        let view = observation.abstracted_decision_view(&betting, &ObservationOnlyBuckets).unwrap();
+        let mut store = InformationSetStore::new();
+        store.accumulate_strategy_distribution(view.information_set, &[1.0, 0.0], 1.0).unwrap();
+        assert_eq!(
+            average_policy_for_decision(&view, &store),
+            Err(NlhePolicyError::ActionCountMismatch),
+        );
+    }
+
 }
