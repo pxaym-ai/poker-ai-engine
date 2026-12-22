@@ -312,7 +312,8 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
         information_set: crate::information_set::InformationSetKey,
         traverser: usize,
     ) -> Result<Option<f64>, CfrTraversalError> {
-        if information_set.player as usize != traverser
+        if !self.abstraction.preflop_first_actor_information_set_is_root_only()
+            || information_set.player as usize != traverser
             || information_set.street != Street::Preflop
             || root.betting.current_player() != Some(traverser)
             || !root.betting_history.is_empty()
@@ -383,6 +384,7 @@ mod tests {
         fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64 {
             observation.public_state().betting_history.len() as u64
         }
+        fn preflop_first_actor_information_set_is_root_only(&self) -> bool { true }
     }
 
     fn game() -> (NlheMccfrGame<ExactVisibleBuckets>, NlheMccfrState) {
@@ -418,6 +420,7 @@ mod tests {
         fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64 {
             observation.public_state().betting_history.len() as u64
         }
+        fn preflop_first_actor_information_set_is_root_only(&self) -> bool { true }
     }
 
     #[test]
