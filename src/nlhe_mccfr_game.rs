@@ -1539,7 +1539,7 @@ mod tests {
 
         // Deal a real flop with player 1 first to act.
         for draw in [0.0, 0.0, 0.0, 0.0] {
-            root = game.sample_chance(&root, draw)?.0;
+            root = game.sample_chance(&root, draw).unwrap().0;
         }
         let preflop = game.decision_view(&root).unwrap();
         let call = preflop.actions().iter()
