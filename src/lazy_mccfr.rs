@@ -1,0 +1,303 @@
+//! Lazy state-transition interface for external-sampling MCCFR.
+//!
+//! Unlike `CfrGameNode`, this interface stores only the current state. Child
+//! states are created through transition methods when the traversal actually
+//! visits them. Traverser actions are all expanded; chance and opponent actions
+//! are sampled.
+
+use std::collections::HashMap;
+
+use crate::cfr_traversal::CfrTraversalError;
+use crate::information_set::{InformationSetKey, InformationSetStore};
+use crate::mccfr::XorShift64;
+
+/// Description of the node at the current state. It contains counts and
+/// metadata, not pre-built child states.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LazyMccfrNode {
+    Terminal { utilities: Vec<f64> },
+    Chance { outcome_count: usize },
+    Decision {
+        player: usize,
+        information_set: InformationSetKey,
+        action_count: usize,
+    },
+}
+
+/// Game adapter that exposes state metadata and creates successor states on
+/// demand. Implementations should keep information-set keys consistent with
+/// perfect recall and stable action ordering.
+pub trait LazyMccfrGame {
+    type State: Clone;
+
+    fn node(&self, state: &Self::State) -> Result<LazyMccfrNode, CfrTraversalError>;
+
+    fn chance_probability(
+        &self,
+        state: &Self::State,
+        outcome: usize,
+    ) -> Result<f64, CfrTraversalError>;
+
+    fn apply_chance(
+        &self,
+        state: &Self::State,
+        outcome: usize,
+    ) -> Result<Self::State, CfrTraversalError>;
+
+    fn apply_action(
+        &self,
+        state: &Self::State,
+        action: usize,
+    ) -> Result<Self::State, CfrTraversalError>;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LazyTraversalStats {
+    pub utility: Vec<f64>,
+    pub visited_states: u64,
+    pub updated_information_sets: u64,
+}
+
+/// Run one external-sampling traversal for a single traverser. This is the
+/// first lazy traversal primitive; average-strategy accumulation and a full
+/// multi-player lazy solver are intentionally separate follow-up work.
+pub fn sample_lazy_traversal<G: LazyMccfrGame>(
+    game: &G,
+    root: &G::State,
+    player_count: usize,
+    traverser: usize,
+    store: &mut InformationSetStore,
+    seed: u64,
+) -> Result<LazyTraversalStats, CfrTraversalError> {
+    if !(2..=9).contains(&player_count) {
+        return Err(CfrTraversalError::InvalidPlayerCount);
+    }
+    if traverser >= player_count {
+        return Err(CfrTraversalError::InvalidTraverser);
+    }
+
+    let mut rng = XorShift64::new(seed);
+    let mut sampled_actions = HashMap::new();
+    let mut regret_deltas: HashMap<InformationSetKey, Vec<f64>> = HashMap::new();
+    let mut visited_states = 0;
+    let utility = walk(
+        game,
+        root,
+        player_count,
+        traverser,
+        store,
+        &mut rng,
+        &mut sampled_actions,
+        &mut regret_deltas,
+        &mut visited_states,
+    )?;
+
+    let updated_information_sets = regret_deltas.len() as u64;
+    for (key, deltas) in regret_deltas {
+        store.add_regret_deltas(key, &deltas)
+            .map_err(|error| CfrTraversalError::InformationSet(error))?;
+    }
+
+    Ok(LazyTraversalStats {
+        utility,
+        visited_states,
+        updated_information_sets,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk<G: LazyMccfrGame>(
+    game: &G,
+    state: &G::State,
+    player_count: usize,
+    traverser: usize,
+    store: &mut InformationSetStore,
+    rng: &mut XorShift64,
+    sampled_actions: &mut HashMap<InformationSetKey, usize>,
+    regret_deltas: &mut HashMap<InformationSetKey, Vec<f64>>,
+    visited_states: &mut u64,
+) -> Result<Vec<f64>, CfrTraversalError> {
+    *visited_states += 1;
+    match game.node(state)? {
+        LazyMccfrNode::Terminal { utilities } => {
+            if utilities.len() != player_count || utilities.iter().any(|value| !value.is_finite()) {
+                return Err(CfrTraversalError::InvalidTerminalUtilities);
+            }
+            Ok(utilities)
+        }
+        LazyMccfrNode::Chance { outcome_count } => {
+            if outcome_count == 0 {
+                return Err(CfrTraversalError::InvalidChanceOutcomes);
+            }
+            let mut probabilities = Vec::with_capacity(outcome_count);
+            for outcome in 0..outcome_count {
+                let probability = game.chance_probability(state, outcome)?;
+                if !probability.is_finite() || probability < 0.0 {
+                    return Err(CfrTraversalError::InvalidChanceOutcomes);
+                }
+                probabilities.push(probability);
+            }
+            let selected = rng.sample_index(&probabilities)?;
+            let child = game.apply_chance(state, selected)?;
+            walk(
+                game, &child, player_count, traverser, store, rng,
+                sampled_actions, regret_deltas, visited_states,
+            )
+        }
+        LazyMccfrNode::Decision { player, information_set, action_count } => {
+            if player >= player_count {
+                return Err(CfrTraversalError::InvalidDecisionPlayer);
+            }
+            if action_count == 0 {
+                return Err(CfrTraversalError::EmptyDecisionActions);
+            }
+            if information_set.player as usize != player {
+                return Err(CfrTraversalError::InformationSetPlayerMismatch);
+            }
+
+            let strategy = store.current_strategy(information_set, action_count)
+                .map_err(CfrTraversalError::InformationSet)?;
+            if player == traverser {
+                let mut action_values = Vec::with_capacity(action_count);
+                for action in 0..action_count {
+                    let child = game.apply_action(state, action)?;
+                    action_values.push(walk(
+                        game, &child, player_count, traverser, store, rng,
+                        sampled_actions, regret_deltas, visited_states,
+                    )?);
+                }
+
+                let mut node_value = vec![0.0; player_count];
+                for (probability, values) in strategy.iter().zip(&action_values) {
+                    for index in 0..player_count {
+                        node_value[index] += probability * values[index];
+                    }
+                }
+
+                let deltas = regret_deltas.entry(information_set)
+                    .or_insert_with(|| vec![0.0; action_count]);
+                if deltas.len() != action_count {
+                    return Err(CfrTraversalError::InformationSetPlayerMismatch);
+                }
+                for (index, values) in action_values.iter().enumerate() {
+                    deltas[index] += values[traverser] - node_value[traverser];
+                }
+                Ok(node_value)
+            } else {
+                let selected = match sampled_actions.get(&information_set) {
+                    Some(action) => *action,
+                    None => {
+                        let action = rng.sample_index(&strategy)?;
+                        sampled_actions.insert(information_set, action);
+                        action
+                    }
+                };
+                let child = game.apply_action(state, selected)?;
+                walk(
+                    game, &child, player_count, traverser, store, rng,
+                    sampled_actions, regret_deltas, visited_states,
+                )
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::street::Street;
+    use std::cell::Cell;
+
+    struct TinyLazyGame {
+        transitions: Cell<u64>,
+    }
+
+    impl LazyMccfrGame for TinyLazyGame {
+        type State = u8;
+
+        fn node(&self, state: &u8) -> Result<LazyMccfrNode, CfrTraversalError> {
+            Ok(match state {
+                0 => LazyMccfrNode::Decision {
+                    player: 0,
+                    information_set: key(0, 1),
+                    action_count: 2,
+                },
+                1 | 2 => LazyMccfrNode::Decision {
+                    player: 1,
+                    information_set: key(1, 2),
+                    action_count: 2,
+                },
+                3 => LazyMccfrNode::Terminal { utilities: vec![2.0, -2.0] },
+                4 => LazyMccfrNode::Terminal { utilities: vec![-1.0, 1.0] },
+                _ => return Err(CfrTraversalError::InvalidDecisionPlayer),
+            })
+        }
+
+        fn chance_probability(&self, _: &u8, _: usize) -> Result<f64, CfrTraversalError> {
+            Err(CfrTraversalError::InvalidChanceOutcomes)
+        }
+
+        fn apply_chance(&self, _: &u8, _: usize) -> Result<u8, CfrTraversalError> {
+            Err(CfrTraversalError::InvalidChanceOutcomes)
+        }
+
+        fn apply_action(&self, state: &u8, action: usize) -> Result<u8, CfrTraversalError> {
+            self.transitions.set(self.transitions.get() + 1);
+            match (*state, action) {
+                (0, 0) => Ok(1),
+                (0, 1) => Ok(2),
+                (1 | 2, 0) => Ok(3),
+                (1 | 2, 1) => Ok(4),
+                _ => Err(CfrTraversalError::EmptyDecisionActions),
+            }
+        }
+    }
+
+    fn key(player: u8, bucket: u32) -> InformationSetKey {
+        InformationSetKey {
+            player,
+            street: Street::Preflop,
+            private_hand_bucket: bucket,
+            public_state_bucket: 0,
+            betting_history_bucket: 0,
+        }
+    }
+
+    #[test]
+    fn lazy_traversal_expands_own_actions_and_samples_opponent_once_per_info_set() {
+        let game = TinyLazyGame { transitions: Cell::new(0) };
+        let mut store = InformationSetStore::new();
+        let stats = sample_lazy_traversal(&game, &0, 2, 0, &mut store, 7).unwrap();
+
+        // Both traverser actions are expanded. The same opponent information
+        // set is reached on both branches, so one sampled action is reused.
+        assert_eq!(stats.visited_states, 5);
+        assert_eq!(game.transitions.get(), 4);
+        assert_eq!(stats.updated_information_sets, 1);
+        assert_eq!(stats.utility.len(), 2);
+        assert!(store.regret_sum_snapshot().contains_key(&key(0, 1)));
+    }
+
+    #[test]
+    fn lazy_traversal_rejects_invalid_chance_distribution() {
+        struct InvalidChance;
+        impl LazyMccfrGame for InvalidChance {
+            type State = ();
+            fn node(&self, _: &()) -> Result<LazyMccfrNode, CfrTraversalError> {
+                Ok(LazyMccfrNode::Chance { outcome_count: 2 })
+            }
+            fn chance_probability(&self, _: &(), i: usize) -> Result<f64, CfrTraversalError> {
+                Ok(if i == 0 { 0.2 } else { 0.2 })
+            }
+            fn apply_chance(&self, _: &(), _: usize) -> Result<(), CfrTraversalError> { Ok(()) }
+            fn apply_action(&self, _: &(), _: usize) -> Result<(), CfrTraversalError> {
+                Err(CfrTraversalError::EmptyDecisionActions)
+            }
+        }
+        let mut store = InformationSetStore::new();
+        assert_eq!(
+            sample_lazy_traversal(&InvalidChance, &(), 2, 0, &mut store, 1),
+            Err(CfrTraversalError::InvalidChanceOutcomes)
+        );
+    }
+}
