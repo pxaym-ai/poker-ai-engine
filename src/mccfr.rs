@@ -786,6 +786,133 @@ mod tests {
         );
     }
 
+    fn assert_three_player_traverser_regrets_match_exact_cfr(traverser: usize) {
+        let p0_info = key(0, 180);
+        let p1_info = key(1, 181);
+        let p2_info = key(2, 182);
+        let target = [p0_info, p1_info, p2_info][traverser];
+        let baseline = [10.0, 10.0];
+
+        let p0_node = |values: [[f64; 3]; 2]| CfrGameNode::Decision {
+            player: 0,
+            information_set: p0_info,
+            actions: vec![
+                CfrGameNode::Terminal { utilities: values[0].to_vec() },
+                CfrGameNode::Terminal { utilities: values[1].to_vec() },
+            ],
+        };
+        let p2_node = |values: [[[f64; 3]; 2]; 2]| CfrGameNode::Decision {
+            player: 2,
+            information_set: p2_info,
+            actions: vec![p0_node(values[0]), p0_node(values[1])],
+        };
+        let p1_node = |values: [[[[f64; 3]; 2]; 2]; 2]| CfrGameNode::Decision {
+            player: 1,
+            information_set: p1_info,
+            actions: vec![p2_node(values[0]), p2_node(values[1])],
+        };
+
+        // Each traverser's information set is shared across histories created
+        // by chance and the other players. Neither P1 nor P2 has acted earlier
+        // in their own sequence, so own reach at the target is always 1.
+        let tree = CfrGameNode::Chance {
+            outcomes: vec![
+                (0.25, Box::new(p1_node([
+                    [
+                        [[4.0, -1.0, -3.0], [0.0, 2.0, -2.0]],
+                        [[-2.0, 3.0, -1.0], [0.0, -1.0, 1.0]],
+                    ],
+                    [
+                        [[1.0, -2.0, 1.0], [0.0, 1.0, -1.0]],
+                        [[3.0, 0.0, -3.0], [0.0, -2.0, 2.0]],
+                    ],
+                ]))),
+                (0.75, Box::new(p1_node([
+                    [
+                        [[-1.0, 2.0, -1.0], [0.0, -3.0, 3.0]],
+                        [[5.0, -2.0, -3.0], [0.0, 2.0, -2.0]],
+                    ],
+                    [
+                        [[-3.0, 1.0, 2.0], [0.0, -1.0, 1.0]],
+                        [[2.0, 3.0, -5.0], [0.0, 1.0, -1.0]],
+                    ],
+                ]))),
+            ],
+        };
+
+        let seed_profiles = |store: &mut InformationSetStore| {
+            if traverser != 0 {
+                store.add_regret_deltas(p0_info, &[13.0, 7.0]).unwrap();
+            }
+            if traverser != 1 {
+                store.add_regret_deltas(p1_info, &[3.0, 1.0]).unwrap();
+            }
+            if traverser != 2 {
+                store.add_regret_deltas(p2_info, &[3.0, 2.0]).unwrap();
+            }
+            store.add_regret_deltas(target, &baseline).unwrap();
+        };
+
+        let mut exact_store = InformationSetStore::new();
+        seed_profiles(&mut exact_store);
+        crate::cfr_traversal::traverse_cfr(
+            &tree, 3, traverser, &mut exact_store,
+        ).unwrap();
+        let exact_total = exact_store.regret_sum_snapshot()[&target].clone();
+        let exact = [
+            exact_total[0] - baseline[0],
+            exact_total[1] - baseline[1],
+        ];
+
+        const SAMPLES: usize = 30_000;
+        let mut estimated = [0.0_f64; 2];
+        for seed in 1..=SAMPLES as u64 {
+            let mut store = InformationSetStore::new();
+            seed_profiles(&mut store);
+            let mut rng = XorShift64::new(seed);
+            let mut sampled_actions = HashMap::new();
+            let mut pending = PendingUpdates::default();
+            let mut visited_nodes = 0;
+            walk_external_sampled(
+                &tree,
+                3,
+                traverser,
+                &mut store,
+                &mut rng,
+                &mut sampled_actions,
+                &mut pending,
+                &mut visited_nodes,
+            ).unwrap();
+            for (info, deltas) in pending.regret_deltas {
+                store.add_regret_deltas(info, &deltas).unwrap();
+            }
+            let regret = store.regret_sum_snapshot()[&target].clone();
+            estimated[0] += regret[0] - baseline[0];
+            estimated[1] += regret[1] - baseline[1];
+        }
+        estimated[0] /= SAMPLES as f64;
+        estimated[1] /= SAMPLES as f64;
+
+        assert!(
+            (estimated[0] - exact[0]).abs() < 0.04,
+            "player {traverser}, action 0 estimate {estimated:?}, exact {exact:?}"
+        );
+        assert!(
+            (estimated[1] - exact[1]).abs() < 0.04,
+            "player {traverser}, action 1 estimate {estimated:?}, exact {exact:?}"
+        );
+    }
+
+    #[test]
+    fn three_player_player_one_sampled_regrets_match_exact_cfr_in_expectation() {
+        assert_three_player_traverser_regrets_match_exact_cfr(1);
+    }
+
+    #[test]
+    fn three_player_player_two_sampled_regrets_match_exact_cfr_in_expectation() {
+        assert_three_player_traverser_regrets_match_exact_cfr(2);
+    }
+
     #[test]
     fn multiplayer_average_strategy_uses_each_players_own_reach_only() {
         let p0_prefix = key(0, 160);
