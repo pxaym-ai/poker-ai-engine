@@ -139,8 +139,6 @@ pub fn deal_holdem(player_count: usize, seed: u64) -> Result<HoldemDeal, DealErr
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NlheDeckError { DuplicateKnownCard, InvalidDraw, DeckExhausted }
 
