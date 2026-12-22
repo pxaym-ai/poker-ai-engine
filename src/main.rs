@@ -18,6 +18,7 @@ mod cfr_solver;
 mod mccfr;
 mod lazy_mccfr;
 mod nlhe;
+mod nlhe_mccfr;
 mod betting_round;
 mod hand_setup;
 mod side_pot;
