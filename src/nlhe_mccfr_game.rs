@@ -516,6 +516,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lazy_mccfr::sample_lazy_traversal;
 
     struct ExactVisibleBuckets;
 
