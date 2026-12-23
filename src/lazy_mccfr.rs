@@ -89,6 +89,10 @@ pub struct LazyTraversalStats {
     /// Information sets visited without an inclusion probability. Their
     /// regret updates still occur, but their average strategy is omitted.
     pub average_strategy_skipped_information_sets: u64,
+    /// Per-street counts in [preflop, flop, turn, river] order.
+    pub average_strategy_accumulated_by_street: [u64; 4],
+    /// Per-street counts in [preflop, flop, turn, river] order.
+    pub average_strategy_skipped_by_street: [u64; 4],
 }
 
 
