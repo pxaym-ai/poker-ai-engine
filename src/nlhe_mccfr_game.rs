@@ -1433,6 +1433,7 @@ impl<A: NlheInformationSetAbstraction> NlheHeadsUpSolver<A> {
 mod tests {
     use super::*;
     use crate::lazy_mccfr::sample_lazy_traversal;
+    use crate::nlhe_mccfr::HeadsUpSuitIsomorphicAbstraction;
 
     struct ExactVisibleBuckets;
 
