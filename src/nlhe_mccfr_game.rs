@@ -2310,7 +2310,7 @@ mod tests {
                 assert_eq!(opponent.len(), 2);
                 let exact_state = advance_to_target(
                     &exact_game, &exact_root, *target_hand,
-                    [opponent[0], opponent[1]], &target_board, street,
+                    [opponent[0], opponent[1]], board, street,
                 );
                 let exact_target = exact_game.decision_view(&exact_state).unwrap();
                 assert_eq!(exact_target.player, 0);
