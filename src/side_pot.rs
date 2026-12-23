@@ -64,17 +64,24 @@ pub fn calculate_side_pots(
             .filter(|&index| !players[index].folded)
             .collect();
 
-        if eligible_players.is_empty() {
-            return Err(SidePotError::NoEligiblePlayerForPot);
-        }
-
         let amount_bb = (level - previous_level) * contributors.len() as f64;
         if amount_bb > 0.0 {
-            pots.push(SidePot {
-                amount_bb,
-                cap_bb: level,
-                eligible_players,
-            });
+            if eligible_players.is_empty() {
+                // Chips committed by folded players are dead money. A folded-only
+                // upper contribution layer is not a separate contestable side pot:
+                // merge it into the highest existing pot so the remaining eligible
+                // players can still win those chips.
+                let Some(last_pot) = pots.last_mut() else {
+                    return Err(SidePotError::NoEligiblePlayerForPot);
+                };
+                last_pot.amount_bb += amount_bb;
+            } else {
+                pots.push(SidePot {
+                    amount_bb,
+                    cap_bb: level,
+                    eligible_players,
+                });
+            }
         }
         previous_level = level;
     }
@@ -186,6 +193,20 @@ mod tests {
         assert!((pots[1].amount_bb - 1e-10).abs() < 1e-20);
         assert_eq!(pots[0].eligible_players, vec![0, 1]);
         assert_eq!(pots[1].eligible_players, vec![0]);
+    }
+
+    #[test]
+    fn folded_only_upper_contribution_is_dead_money_in_the_contestable_pot() {
+        let players = [
+            player(100.0, true),
+            player(50.0, false),
+            player(50.0, false),
+        ];
+        let pots = calculate_side_pots(&players).unwrap();
+
+        assert_eq!(pots.len(), 1);
+        assert_pot(&pots[0], 200.0, 50.0, &[1, 2]);
+        assert!((pots.iter().map(|pot| pot.amount_bb).sum::<f64>() - 200.0).abs() < EPSILON);
     }
 
     #[test]
