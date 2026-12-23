@@ -3721,6 +3721,8 @@ mod tests {
     fn three_player_postflop_multiway_inclusion_supports_traverser_root_actor() {
         let mut config = NlheConfig::six_max_default();
         config.player_count = 3;
+        // Keep the exact within-street enumeration below its 100k-outcome cap.
+        config.starting_stack_bb = 5.0;
         let (game, mut root) =
             NlheMccfrGame::new(config, 1, &[], MultiwayExactBuckets).unwrap();
 
