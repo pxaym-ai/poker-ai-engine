@@ -446,6 +446,18 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                     };
                     preimages
                 };
+            let preimage_multiplicity =
+                if self.abstraction.private_hand_board_preimages_are_uniform_suit_orbit() {
+                    preimages.len() as f64
+                } else {
+                    1.0
+                };
+            let preimages_to_visit: Vec<([Card; 2], Vec<Card>)> =
+                if self.abstraction.private_hand_board_preimages_are_uniform_suit_orbit() {
+                    preimages.into_iter().take(1).collect()
+                } else {
+                    preimages
+                };
             let available = root.deal.available_cards();
             if available.len() < 8 {
                 return Ok(None);
@@ -499,7 +511,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
 
             // A bucket may represent multiple concrete joint hand/board
             // states. Sum each disjoint chance event exactly once.
-            for (traverser_hand, target_board) in preimages {
+            for (traverser_hand, target_board) in preimages_to_visit {
                 if traverser_hand.iter().any(|card| !available.contains(card))
                     || target_board.iter().any(|card| !available.contains(card))
                     || target_board.iter().any(|card| traverser_hand.contains(card))
@@ -644,7 +656,8 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                         return Err(CfrTraversalError::InvalidGameState);
                     }
 
-                    inclusion_probability += unordered_assignment_probability
+                    inclusion_probability += preimage_multiplicity
+                        * unordered_assignment_probability
                         * board_probability * path_probability;
                 }
                 }
