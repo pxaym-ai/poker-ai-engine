@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use crate::cfr_traversal::CfrTraversalError;
 use crate::information_set::{InformationSetKey, InformationSetStore};
 use crate::mccfr::XorShift64;
+use crate::street::Street;
 
 /// Description of the node at the current state. It contains counts and
 /// metadata, not pre-built child states.
@@ -90,6 +91,15 @@ pub struct LazyTraversalStats {
     pub average_strategy_skipped_information_sets: u64,
 }
 
+
+fn street_counter_index(street: Street) -> usize {
+    match street {
+        Street::Preflop => 0,
+        Street::Flop => 1,
+        Street::Turn => 2,
+        Street::River => 3,
+    }
+}
 
 /// One exact outcome of the opponent sample assignments made during a
 /// traversal. The action map is shared across traverser branches, matching
@@ -276,6 +286,8 @@ pub fn sample_lazy_traversal<G: LazyMccfrGame>(
     let mut visited_states = 0;
     let mut average_strategy_accumulated_information_sets = 0;
     let mut average_strategy_skipped_information_sets = 0;
+    let mut average_strategy_accumulated_by_street = [0_u64; 4];
+    let mut average_strategy_skipped_by_street = [0_u64; 4];
     let utility = walk(
         game,
         root,
@@ -292,6 +304,8 @@ pub fn sample_lazy_traversal<G: LazyMccfrGame>(
         &mut visited_states,
         &mut average_strategy_accumulated_information_sets,
         &mut average_strategy_skipped_information_sets,
+        &mut average_strategy_accumulated_by_street,
+        &mut average_strategy_skipped_by_street,
     )?;
 
     for (key, (strategy, weight)) in pending_average_strategy {
@@ -311,6 +325,8 @@ pub fn sample_lazy_traversal<G: LazyMccfrGame>(
         updated_information_sets,
         average_strategy_accumulated_information_sets,
         average_strategy_skipped_information_sets,
+        average_strategy_accumulated_by_street,
+        average_strategy_skipped_by_street,
     })
 }
 
@@ -331,6 +347,8 @@ fn walk<G: LazyMccfrGame>(
     visited_states: &mut u64,
     average_strategy_accumulated_information_sets: &mut u64,
     average_strategy_skipped_information_sets: &mut u64,
+    average_strategy_accumulated_by_street: &mut [u64; 4],
+    average_strategy_skipped_by_street: &mut [u64; 4],
 ) -> Result<Vec<f64>, CfrTraversalError> {
     *visited_states += 1;
     match game.node(state)? {
@@ -349,6 +367,7 @@ fn walk<G: LazyMccfrGame>(
                 game, &child, player_count, traverser, store, rng,
                 sampled_actions, averaged_information_sets, pending_average_strategy, root, own_reach, regret_deltas, visited_states,
                 average_strategy_accumulated_information_sets, average_strategy_skipped_information_sets,
+                average_strategy_accumulated_by_street, average_strategy_skipped_by_street,
             )
         }
         LazyMccfrNode::Decision { player, information_set, action_count } => {
@@ -386,9 +405,15 @@ fn walk<G: LazyMccfrGame>(
                                 (strategy.clone(), own_reach / inclusion_probability),
                             );
                             *average_strategy_accumulated_information_sets += 1;
+                            average_strategy_accumulated_by_street[
+                                street_counter_index(information_set.street)
+                            ] += 1;
                         }
                         None => {
                             *average_strategy_skipped_information_sets += 1;
+                            average_strategy_skipped_by_street[
+                                street_counter_index(information_set.street)
+                            ] += 1;
                         }
                     }
                 }
@@ -401,6 +426,7 @@ fn walk<G: LazyMccfrGame>(
                         sampled_actions, averaged_information_sets, pending_average_strategy, root,
                         own_reach * strategy[action], regret_deltas, visited_states,
                         average_strategy_accumulated_information_sets, average_strategy_skipped_information_sets,
+                average_strategy_accumulated_by_street, average_strategy_skipped_by_street,
                     )?);
                 }
 
@@ -434,6 +460,7 @@ fn walk<G: LazyMccfrGame>(
                     game, &child, player_count, traverser, store, rng,
                     sampled_actions, averaged_information_sets, pending_average_strategy, root, own_reach, regret_deltas, visited_states,
                     average_strategy_accumulated_information_sets, average_strategy_skipped_information_sets,
+                average_strategy_accumulated_by_street, average_strategy_skipped_by_street,
                 )
             }
         }
@@ -448,6 +475,10 @@ pub struct LazyMccfrIterationStats {
     pub updated_information_sets: u64,
     pub average_strategy_accumulated_information_sets: u64,
     pub average_strategy_skipped_information_sets: u64,
+    /// Per-street counts in [preflop, flop, turn, river] order.
+    pub average_strategy_accumulated_by_street: [u64; 4],
+    /// Per-street counts in [preflop, flop, turn, river] order.
+    pub average_strategy_skipped_by_street: [u64; 4],
     pub sampled_utilities: Vec<Vec<f64>>,
 }
 
@@ -481,6 +512,8 @@ impl<G: LazyMccfrGame> LazyMccfrSolver<G> {
         let mut updated_information_sets = 0;
         let mut average_strategy_accumulated_information_sets = 0;
         let mut average_strategy_skipped_information_sets = 0;
+        let mut average_strategy_accumulated_by_street = [0_u64; 4];
+        let mut average_strategy_skipped_by_street = [0_u64; 4];
         let mut sampled_utilities = Vec::with_capacity(self.player_count);
         for traverser in 0..self.player_count {
             let pass_seed = self.seed
@@ -494,6 +527,12 @@ impl<G: LazyMccfrGame> LazyMccfrSolver<G> {
             updated_information_sets += stats.updated_information_sets;
             average_strategy_accumulated_information_sets += stats.average_strategy_accumulated_information_sets;
             average_strategy_skipped_information_sets += stats.average_strategy_skipped_information_sets;
+            for index in 0..4 {
+                average_strategy_accumulated_by_street[index] +=
+                    stats.average_strategy_accumulated_by_street[index];
+                average_strategy_skipped_by_street[index] +=
+                    stats.average_strategy_skipped_by_street[index];
+            }
             sampled_utilities.push(stats.utility);
         }
         self.iteration += 1;
@@ -501,6 +540,8 @@ impl<G: LazyMccfrGame> LazyMccfrSolver<G> {
             iteration: self.iteration, visited_states, updated_information_sets,
             average_strategy_accumulated_information_sets,
             average_strategy_skipped_information_sets,
+            average_strategy_accumulated_by_street,
+            average_strategy_skipped_by_street,
             sampled_utilities,
         })
     }
