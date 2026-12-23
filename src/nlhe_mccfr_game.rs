@@ -1495,6 +1495,77 @@ mod tests {
     }
 
     #[test]
+    fn heads_up_169_hand_class_preflop_inclusion_equals_sum_of_exact_combo_events() {
+        let all_cards = crate::nlhe::NlheDeck::new(&[]).unwrap().available_cards();
+        let known_cards = all_cards[8..].to_vec();
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        let (class_game, class_root) = NlheMccfrGame::new(
+            config, 0, &known_cards,
+            HeadsUpHandClassAbstraction::new(ExactHeadsUpBuckets),
+        ).unwrap();
+        let (exact_game, exact_root) = NlheMccfrGame::new(
+            config, 0, &known_cards,
+            crate::nlhe_mccfr::ExactHeadsUpAbstraction::new(ExactHeadsUpBuckets),
+        ).unwrap();
+
+        let actual_hand = [all_cards[1], all_cards[3]];
+        let class_bucket =
+            crate::nlhe_mccfr::preflop_hand_class_bucket(actual_hand).unwrap();
+        let class_combos =
+            crate::nlhe_mccfr::preflop_hand_class_combos(class_bucket).unwrap();
+        let mut exact_probability_sum = 0.0_f64;
+        let mut represented_combos = 0_usize;
+
+        for target_hand in class_combos {
+            if target_hand.iter().any(|card| !all_cards[..8].contains(card)) {
+                continue;
+            }
+            let opponent_cards: Vec<Card> = all_cards[..8].iter().copied()
+                .filter(|card| !target_hand.contains(card)).take(2).collect();
+            let mut exact_state = exact_root.clone();
+            for card in [
+                opponent_cards[0], target_hand[0], opponent_cards[1], target_hand[1],
+            ] {
+                exact_state = exact_game.draw_specific_card(&exact_state, card).unwrap();
+            }
+            let opponent_view = exact_game.decision_view(&exact_state).unwrap();
+            let call = opponent_view.actions().iter()
+                .position(|action| *action == PlayerAction::Call).unwrap();
+            exact_state = exact_game.apply_action(&exact_state, call).unwrap();
+            let exact_target = exact_game.decision_view(&exact_state).unwrap();
+            assert_eq!(exact_target.player, 1);
+            let probability = exact_game.average_strategy_inclusion_probability_with_store(
+                &exact_root, exact_target.information_set, 1, &InformationSetStore::new(),
+            ).unwrap().unwrap();
+            exact_probability_sum += probability;
+            represented_combos += 1;
+        }
+        assert!(represented_combos > 0);
+
+        let opponent_cards: Vec<Card> = all_cards[..8].iter().copied()
+            .filter(|card| !actual_hand.contains(card)).take(2).collect();
+        let mut class_state = class_root.clone();
+        for card in [
+            opponent_cards[0], actual_hand[0], opponent_cards[1], actual_hand[1],
+        ] {
+            class_state = class_game.draw_specific_card(&class_state, card).unwrap();
+        }
+        let opponent_view = class_game.decision_view(&class_state).unwrap();
+        let call = opponent_view.actions().iter()
+            .position(|action| *action == PlayerAction::Call).unwrap();
+        class_state = class_game.apply_action(&class_state, call).unwrap();
+        let class_target = class_game.decision_view(&class_state).unwrap();
+        assert_eq!(class_target.information_set.private_hand_bucket, class_bucket);
+        let class_probability = class_game.average_strategy_inclusion_probability_with_store(
+            &class_root, class_target.information_set, 1, &InformationSetStore::new(),
+        ).unwrap().unwrap();
+
+        assert!((class_probability - exact_probability_sum).abs() < 1e-12,
+            "class probability {class_probability}, sum of exact combos {exact_probability_sum}");
+    }
+
+    #[test]
     fn heads_up_169_hand_class_postflop_inclusion_equals_sum_of_exact_combo_events() {
         let all_cards = crate::nlhe::NlheDeck::new(&[]).unwrap().available_cards();
         let known_cards = all_cards[8..].to_vec();
