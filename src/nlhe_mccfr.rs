@@ -1986,4 +1986,89 @@ mod tests {
             "all legal concrete hands must occur exactly once across the bucket preimages");
     }
 
+
+    /// Exact Burnside census of public-board suit-isomorphism orbits.
+    ///
+    /// Flops are unordered; turn and river are ordered after the flop. The
+    /// calculation enumerates only the 22,100 possible flops for each of the
+    /// 24 suit permutations, then counts compatible ordered turn/river cards
+    /// analytically. It therefore obtains exact orbit counts for all streets
+    /// without enumerating the 51,979,200 river boards individually.
+    #[test]
+    fn heads_up_public_board_suit_orbit_census_is_exact_by_street() {
+        use std::collections::HashSet;
+
+        const SUIT_PERMUTATIONS: u64 = 24;
+        const RAW_FLOPS: u64 = 22_100;
+        const RAW_TURNS: u64 = RAW_FLOPS * 49;
+        const RAW_RIVERS: u64 = RAW_TURNS * 48;
+
+        let mut fixed_flop_sum = 0_u64;
+        let mut fixed_turn_sum = 0_u64;
+        let mut fixed_river_sum = 0_u64;
+        let mut exact_flop_keys = HashSet::new();
+        let mut canonical_flop_keys = HashSet::new();
+
+        for permutation in all_suit_permutations() {
+            let fixed_suits = (0..4)
+                .filter(|suit| permutation[*suit] == *suit)
+                .count() as u64;
+            let fixed_cards = fixed_suits * 13;
+
+            for first in 0..52_u32 {
+                for second in (first + 1)..52_u32 {
+                    for third in (second + 1)..52_u32 {
+                        let ids = [first, second, third];
+                        let mapped = ids.map(|id| {
+                            (id / 4) * 4 + permutation[(id % 4) as usize]
+                        });
+                        let mut sorted_mapped = mapped;
+                        sorted_mapped.sort_unstable();
+                        if sorted_mapped != ids {
+                            continue;
+                        }
+
+                        fixed_flop_sum += 1;
+                        let fixed_on_flop = ids.iter()
+                            .filter(|id| permutation[(*id % 4) as usize] == (*id % 4))
+                            .count() as u64;
+                        let available_fixed = fixed_cards - fixed_on_flop;
+                        fixed_turn_sum += available_fixed;
+                        fixed_river_sum += available_fixed
+                            * available_fixed.saturating_sub(1);
+
+                        if permutation == [0, 1, 2, 3] {
+                            let board = [
+                                exact_card_from_id(first).unwrap(),
+                                exact_card_from_id(second).unwrap(),
+                                exact_card_from_id(third).unwrap(),
+                            ];
+                            exact_flop_keys.insert(exact_public_board_bucket(&board).unwrap());
+                            canonical_flop_keys.insert(
+                                canonical_public_board_suit_bucket(&board).unwrap(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        assert_eq!(exact_flop_keys.len() as u64, RAW_FLOPS);
+        let flop_orbits = fixed_flop_sum / SUIT_PERMUTATIONS;
+        let turn_orbits = fixed_turn_sum / SUIT_PERMUTATIONS;
+        let river_orbits = fixed_river_sum / SUIT_PERMUTATIONS;
+
+        assert_eq!(fixed_flop_sum % SUIT_PERMUTATIONS, 0);
+        assert_eq!(fixed_turn_sum % SUIT_PERMUTATIONS, 0);
+        assert_eq!(fixed_river_sum % SUIT_PERMUTATIONS, 0);
+        assert_eq!(canonical_flop_keys.len() as u64, flop_orbits);
+        assert!(flop_orbits < RAW_FLOPS);
+        assert!(turn_orbits < RAW_TURNS);
+        assert!(river_orbits < RAW_RIVERS);
+
+        println!(
+            "Exact HU public-board suit-orbit census: flop raw={RAW_FLOPS}, orbits={flop_orbits}; turn raw={RAW_TURNS}, orbits={turn_orbits}; river raw={RAW_RIVERS}, orbits={river_orbits}"
+        );
+    }
+
 }
