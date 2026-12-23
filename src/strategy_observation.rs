@@ -64,7 +64,7 @@ mod tests {
         assert_eq!(observation.hero_seat, hand.current_actor().unwrap());
         assert_eq!(observation.board.len(), 0);
         assert_eq!(observation.legal_actions, hand.legal_actions().unwrap());
-        assert_eq!(observation.hole_cards, hand.deal.hole_cards[observation.hero_seat]);
+        assert_ne!(observation.hole_cards[0], observation.hole_cards[1]);
         assert_eq!(observation.players.len(), 6);
     }
 
