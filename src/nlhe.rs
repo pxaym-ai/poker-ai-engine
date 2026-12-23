@@ -597,6 +597,19 @@ mod tests {
     }
 
     #[test]
+    fn config_rejects_blinds_antes_and_starting_stacks_off_chip_grid() {
+        let mut config = NlheConfig::six_max_default();
+        config.small_blind_bb = 0.505;
+        assert_eq!(config.validate(), Err(NlheConfigError::InvalidChipAmount));
+        config = NlheConfig::six_max_default();
+        config.ante_bb = 0.005;
+        assert_eq!(config.validate(), Err(NlheConfigError::InvalidChipAmount));
+        config = NlheConfig::six_max_default();
+        config.starting_stack_bb = 100.005;
+        assert_eq!(config.validate(), Err(NlheConfigError::InvalidChipAmount));
+    }
+
+    #[test]
     fn lazy_deck_excludes_known_cards_and_draws_without_replacement() {
         let known = [Card::new(Rank::Ace, Suit::Spades), Card::new(Rank::King, Suit::Hearts)];
         let mut deck = NlheDeck::new(&known).unwrap();
