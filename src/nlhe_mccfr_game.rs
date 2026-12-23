@@ -25,9 +25,6 @@ use crate::showdown::{settle_fold, settle_showdown};
 use crate::street::Street;
 
 
-/// Exact probability of a particular street-ordered public board after the
-/// four private cards have been dealt. Burn-card identities are marginalized:
-/// flop cards are unordered, while turn and river positions are ordered.
 /// Probability of one specified pair of unordered hole-card hands assigned
 /// to two specified players under sequential four-card dealing.
 fn exact_hu_private_hand_assignment_probability(available_cards: usize) -> Option<f64> {
@@ -41,6 +38,9 @@ fn exact_hu_private_hand_assignment_probability(available_cards: usize) -> Optio
     Some(4.0 / ordered_deal_count as f64)
 }
 
+/// Exact probability of a particular street-ordered public board after the
+/// four private cards have been dealt. Burn-card identities are marginalized:
+/// flop cards are unordered, while turn and river positions are ordered.
 fn exact_public_board_deal_probability(cards_after_hole: usize, street: Street) -> Option<f64> {
     let (board_cards, burns) = match street {
         Street::Flop => (3, 1),
@@ -1664,8 +1664,10 @@ mod tests {
             let mut draws = Vec::with_capacity(draw_count);
             let mut matches = 0;
             let mut total = 0;
-            visit(8, draw_count, &mut used, &mut draws, street,
-                &mut matches, &mut total);
+            visit(
+                8, draw_count, &mut used, &mut draws, street,
+                &mut matches, &mut total,
+            );
             let enumerated = matches as f64 / total as f64;
             let formula = exact_public_board_deal_probability(8, street).unwrap();
             assert!((enumerated - formula).abs() < 1e-12,
@@ -1673,7 +1675,7 @@ mod tests {
         }
 
         assert_eq!(exact_public_board_deal_probability(7, Street::River), None);
-        assert_eq!(exact_public_board_deal_probability(4, Street::Flop).is_some(), true);
+        assert!(exact_public_board_deal_probability(4, Street::Flop).is_some());
         assert_eq!(exact_public_board_deal_probability(3, Street::Flop), None);
         assert_eq!(exact_public_board_deal_probability(8, Street::Preflop), None);
     }
