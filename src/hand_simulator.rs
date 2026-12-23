@@ -292,14 +292,14 @@ mod tests {
     fn custom_starting_stacks_reject_wrong_count_and_invalid_values() {
         let mut config = NlheConfig::six_max_default();
         config.player_count = 3;
-        assert_eq!(
+        assert!(matches!(
             HandSimulator::new_with_stacks(config, 0, 1, &[10.0, 20.0]),
             Err(HandSimulatorError::Setup(HandSetupError::InvalidStackCount))
-        );
-        assert_eq!(
+        ));
+        assert!(matches!(
             HandSimulator::new_with_stacks(config, 0, 1, &[10.0, f64::NAN, 20.0]),
             Err(HandSimulatorError::Setup(HandSetupError::InvalidStack))
-        );
+        ));
     }
 
     #[test]
