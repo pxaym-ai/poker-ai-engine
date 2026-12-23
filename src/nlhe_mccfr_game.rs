@@ -1378,6 +1378,55 @@ mod tests {
     }
 
     #[test]
+    fn exact_heads_up_flop_inclusion_probability_counts_hands_board_and_actions() {
+        let all_cards = crate::nlhe::NlheDeck::new(&[]).unwrap().available_cards();
+        let known_cards = all_cards[8..].to_vec();
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        let (game, root) = NlheMccfrGame::new(
+            config, 0, &known_cards,
+            crate::nlhe_mccfr::ExactHeadsUpAbstraction::new(ExactHeadsUpBuckets),
+        ).unwrap();
+
+        let mut dealt = root.clone();
+        for card in &all_cards[..4] {
+            let remaining = dealt.deal.available_cards();
+            let position = remaining.iter().position(|candidate| candidate == card).unwrap();
+            dealt = game.sample_chance(
+                &dealt, (position as f64 + 0.5) / remaining.len() as f64,
+            ).unwrap().0;
+        }
+
+        let small_blind_view = game.decision_view(&dealt).unwrap();
+        let action_count = small_blind_view.action_count();
+        let call = small_blind_view.actions().iter()
+            .position(|action| *action == PlayerAction::Call).unwrap();
+        let after_call = game.apply_action(&dealt, call).unwrap();
+
+        let big_blind_view = game.decision_view(&after_call).unwrap();
+        let check = big_blind_view.actions().iter()
+            .position(|action| *action == PlayerAction::Check).unwrap();
+        let after_check = game.apply_action(&after_call, check).unwrap();
+
+        let mut flop_state = after_check;
+        for _ in 0..4 {
+            flop_state = game.sample_chance(&flop_state, 0.0).unwrap().0;
+        }
+        let target_view = game.decision_view(&flop_state).unwrap();
+        assert_eq!(target_view.player, 1);
+
+        let probability = game.average_strategy_inclusion_probability_with_store(
+            &root, target_view.information_set, 1, &InformationSetStore::new(),
+        ).unwrap().unwrap();
+        let expected = 3.0
+            * (4.0 / (8.0 * 7.0 * 6.0 * 5.0))
+            * (1.0 / 4.0)
+            * (1.0 / action_count as f64);
+        assert!((probability - expected).abs() < 1e-12,
+            "actual {probability}, expected {expected}");
+    }
+
+    #[test]
     fn exact_heads_up_second_actor_inclusion_probability_counts_deal_and_action() {
         let all_cards = crate::nlhe::NlheDeck::new(&[]).unwrap().available_cards();
         let known_cards = all_cards[4..].to_vec();
@@ -3560,7 +3609,7 @@ mod tests {
         config.rake_cap_bb = None;
 
         let mut solver = NlheHeadsUpSolver::new(
-            config, 0, &[], crate::nlhe_mccfr::ExactPrivateHandAbstraction::new(ExactHeadsUpBuckets), 0x100_BB,
+            config, 0, &[], crate::nlhe_mccfr::ExactHeadsUpAbstraction::new(ExactHeadsUpBuckets), 0x100_BB,
         ).unwrap();
         let started = Instant::now();
         let stats = solver.step().unwrap();
