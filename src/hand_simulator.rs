@@ -339,7 +339,11 @@ mod tests {
         hand.apply_action(1, PlayerAction::Check).unwrap();
         assert_eq!(hand.street(), Street::Flop);
         let actor = hand.current_actor().unwrap();
-        hand.apply_action(actor, PlayerAction::BetTo(2.0)).unwrap();
+        // Use the minimum legal opening bet exposed by this round's action menu.
+        let bet = hand.legal_actions().unwrap().into_iter()
+            .find(|action| matches!(action, PlayerAction::BetTo(_)))
+            .expect("flop actor must have a legal opening bet");
+        hand.apply_action(actor, bet).unwrap();
         let folder = hand.current_actor().unwrap();
         hand.apply_action(folder, PlayerAction::Fold).unwrap();
         let result = hand.result().unwrap();
