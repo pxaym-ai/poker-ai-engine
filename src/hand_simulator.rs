@@ -292,4 +292,50 @@ mod tests {
         assert_eq!(hand.result().unwrap().reason, HandEndReason::Showdown);
         assert_eq!(hand.result().unwrap().board.len(), 5);
     }
+    #[test]
+    fn seeded_random_legal_hands_preserve_cards_and_chip_accounting() {
+        for seed in 1_u64..=256 {
+            let mut config = NlheConfig::six_max_default();
+            config.player_count = 2 + (seed as usize % 8);
+            config.starting_stack_bb = 20.0 + (seed % 5) as f64 * 10.0;
+            config.rake_fraction = 0.03;
+            config.rake_cap_bb = Some(3.0);
+            let mut hand = HandSimulator::new(config, seed as usize % config.player_count, seed).unwrap();
+            let initial_total = config.starting_stack_bb * config.player_count as f64;
+            let deal = hand.deal.clone();
+            let mut random = seed ^ 0x9E3779B97F4A7C15;
+            let mut steps = 0;
+
+            while !hand.is_complete() {
+                steps += 1;
+                assert!(steps <= 256, "hand did not terminate for seed {seed}");
+                let actor = hand.current_actor().expect("incomplete hand must have actor");
+                let legal = hand.legal_actions().unwrap();
+                assert!(!legal.is_empty(), "no legal actions for seed {seed}");
+                random ^= random << 13;
+                random ^= random >> 7;
+                random ^= random << 17;
+                let action = legal[(random as usize) % legal.len()];
+                hand.apply_action(actor, action).unwrap();
+                for player in hand.players() {
+                    assert!(player.stack_bb.is_finite() && player.stack_bb >= -1e-9);
+                    assert!(player.total_committed_bb.is_finite() && player.total_committed_bb >= 0.0);
+                    assert!(player.committed_this_street_bb.is_finite() && player.committed_this_street_bb >= 0.0);
+                }
+            }
+
+            let result = hand.result().unwrap();
+            let mut ids = std::collections::HashSet::new();
+            for card in deal.hole_cards.iter().flat_map(|cards| cards.iter()).chain(deal.board.iter()) {
+                assert!(ids.insert(card.id()), "duplicate dealt card for seed {seed}");
+            }
+            assert_eq!(ids.len(), config.player_count * 2 + 5);
+            assert!(result.final_stacks_bb.iter().all(|stack| stack.is_finite() && *stack >= -1e-7));
+            let accounted = result.final_stacks_bb.iter().sum::<f64>() + result.settlement.rake_bb;
+            assert!((accounted - initial_total).abs() < 1e-6,
+                "chip conservation failed for seed {seed}: {accounted} != {initial_total}");
+            assert!(result.settlement.rake_bb >= 0.0 && result.settlement.rake_bb <= 3.0 + 1e-9);
+        }
+    }
+
 }
