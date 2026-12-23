@@ -1413,7 +1413,7 @@ mod tests {
         }
 
         assert!(represented_combos > 0);
-        let mut class_state = class_root;
+        let mut class_state = class_root.clone();
         let opponent_cards: Vec<Card> = all_cards[..8].iter().copied()
             .filter(|card| !actual_hand.contains(card) && !target_board.contains(card))
             .take(2).collect();
