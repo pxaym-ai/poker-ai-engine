@@ -4218,7 +4218,7 @@ mod tests {
         postflop_state = fold_game.apply_action(&postflop_state, check).unwrap();
         let flop_second = fold_game.decision_view(&postflop_state).unwrap();
         let bet = flop_second.actions().iter()
-            .position(|action| matches!(action, PlayerAction::BetTo(_) | PlayerAction::AllIn))
+            .position(|action| matches!(*action, PlayerAction::BetTo(_) | PlayerAction::AllIn))
             .unwrap();
         postflop_state = fold_game.apply_action(&postflop_state, bet).unwrap();
         let facing_bet = fold_game.decision_view(&postflop_state).unwrap();
