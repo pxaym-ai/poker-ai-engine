@@ -23,3 +23,4 @@ jobs:
 
       - name: Run release-mode benchmark
         run: cargo test --release benchmark_six_max_decision_pipeline -- --ignored --nocapture
+\n      - name: Benchmark standard 100BB heads-up MCCFR iteration\n        run: cargo test --release benchmark_heads_up_100bb_mccfr_iteration -- --ignored --nocapture\n
