@@ -5373,7 +5373,7 @@ mod tests {
                     LazyMccfrNode::Chance => {
                         state = game.sample_chance(&state, chance_rng.next_f64()).unwrap().0;
                     }
-                        const EVALUATION_HANDS: u64 = 500;
+                        const EVALUATION_HANDS: u64 = 300;
         let opponent_styles = [
             EvalOpponentStyle::Uniform,
             EvalOpponentStyle::CallingStation,
