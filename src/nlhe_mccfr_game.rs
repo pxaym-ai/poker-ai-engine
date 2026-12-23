@@ -3112,12 +3112,14 @@ mod tests {
             "exact private-hand HU training should accumulate both preflop actors");
         assert!(!solver.store().is_empty());
         println!(
-            "HU 100BB MCCFR diagnostic: {:.3} ms, visited={}, updated={}, average_accumulated={}, average_skipped={}",
+            "HU 100BB MCCFR diagnostic: {:.3} ms, visited={}, updated={}, average_accumulated={}, average_skipped={}, accumulated_by_street={:?}, skipped_by_street={:?}",
             elapsed.as_secs_f64() * 1000.0,
             stats.visited_states,
             stats.updated_information_sets,
             stats.average_strategy_accumulated_information_sets,
             stats.average_strategy_skipped_information_sets,
+            stats.average_strategy_accumulated_by_street,
+            stats.average_strategy_skipped_by_street,
         );
     }
 
