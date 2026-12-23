@@ -1308,7 +1308,7 @@ mod tests {
         config.player_count = 2;
         let (game, root) = NlheMccfrGame::new(
             config, 0, &known_cards,
-            crate::nlhe_mccfr::ExactHeadsUpAbstraction::new(ExactHeadsUpBuckets),
+            crate::nlhe_mccfr::HeadsUpHandClassAbstraction::new(ExactHeadsUpBuckets),
         ).unwrap();
 
         let mut dealt = root.clone();
@@ -3816,7 +3816,7 @@ mod tests {
         assert!(stats.visited_states > 0);
         assert!(stats.updated_information_sets > 0);
         assert!(stats.average_strategy_accumulated_information_sets >= 2,
-            "exact private-hand HU training should accumulate both preflop actors");
+            "169-class HU training should accumulate both preflop actors");
         assert!(!solver.store().is_empty());
         println!(
             "HU 100BB MCCFR diagnostic: {:.3} ms, visited={}, updated={}, average_accumulated={}, average_skipped={}, accumulated_by_street={:?}, skipped_by_street={:?}",
@@ -3943,7 +3943,7 @@ mod tests {
         assert!(max_regret_abs.is_finite() && max_regret_abs > 0.0);
         assert!(max_regret_delta.is_finite());
         println!(
-            "HU 100BB exact-abstraction revisit diagnostic: {:.3} s, visited={}, accumulated_updates={}, skipped={}, final_information_sets={}, updated_common_40_to_50={}, new_sets={}, repeated_update_estimate={}, updates_per_information_set={:.6}, max_strategy_delta={:.12e}, mean_strategy_delta={:.12e}, max_regret_abs={:.12e}, max_regret_delta={:.12e}",
+            "HU 100BB 169-class strategy revisit diagnostic: {:.3} s, visited={}, accumulated_updates={}, skipped={}, final_information_sets={}, updated_common_40_to_50={}, new_sets={}, repeated_update_estimate={}, updates_per_information_set={:.6}, max_strategy_delta={:.12e}, mean_strategy_delta={:.12e}, max_regret_abs={:.12e}, max_regret_delta={:.12e}",
             started.elapsed().as_secs_f64(),
             visited,
             accumulated,
