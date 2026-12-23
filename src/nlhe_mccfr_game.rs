@@ -3819,12 +3819,12 @@ mod tests {
         );
     }
 
-    /// Diagnostic only: measures short-run average-policy movement on the
-    /// standard 100BB HU game. Stability over 50 iterations is not a proof of
-    /// convergence or low exploitability.
+    /// Diagnostic only: measures information-set revisits and average-policy
+    /// movement on the standard 100BB HU game. This is not a convergence proof
+    /// or an exploitability measurement.
     #[test]
     #[ignore]
-    fn benchmark_heads_up_100bb_average_strategy_stability() {
+    fn benchmark_heads_up_100bb_strategy_revisit_rate() {
         use std::collections::HashMap;
         use std::time::Instant;
         use crate::information_set::InformationSetKey;
