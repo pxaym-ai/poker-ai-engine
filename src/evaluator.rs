@@ -135,7 +135,7 @@ fn evaluate_five(cards: &[Card; 5]) -> HandValue {
     }
 
     // 葫芦
-    if groups[0].0 == 3 && groups[1].0 == 2 {
+    if groups[0].0 == 3 && groups.get(1).map_or(false, |group| group.0 >= 2) {
         return result(
             HandCategory::FullHouse,
             [groups[0].1, groups[1].1, 0, 0, 0],
@@ -305,6 +305,23 @@ mod tests {
         let value = evaluate(&cards).unwrap();
 
         assert_eq!(value.category, HandCategory::FullHouse);
+    }
+
+    #[test]
+    fn seven_cards_with_two_triples_make_a_full_house() {
+        let cards = [
+            card(Rank::King, Suit::Spades),
+            card(Rank::King, Suit::Hearts),
+            card(Rank::King, Suit::Diamonds),
+            card(Rank::Eight, Suit::Clubs),
+            card(Rank::Eight, Suit::Spades),
+            card(Rank::Eight, Suit::Hearts),
+            card(Rank::Ace, Suit::Clubs),
+        ];
+
+        let value = evaluate(&cards).unwrap();
+        assert_eq!(value.category, HandCategory::FullHouse);
+        assert_eq!(value.kickers, [13, 8, 0, 0, 0]);
     }
 
     #[test]
