@@ -759,13 +759,9 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                 .resolve(information_set.betting_history_id)
                 .ok_or(CfrTraversalError::InvalidGameState)?
                 .to_vec();
-            if (target_history.is_empty()
-                    && !self.abstraction.preflop_first_actor_information_set_is_root_only())
-                || (!target_history.is_empty()
-                    && !self.abstraction.preflop_heads_up_second_actor_information_set_is_unique())
-            {
-                return Ok(None);
-            }
+            // The adapter's equality-checked history interner is part of
+            // InformationSetKey, so this exact replay enumerates every concrete
+            // path represented by the target key, including later re-raises.
             let Some(traverser_hands) = self.abstraction.private_hand_combos_for_bucket(
                 information_set.private_hand_bucket,
             ) else {
