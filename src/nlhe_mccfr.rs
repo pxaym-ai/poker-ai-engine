@@ -2011,7 +2011,7 @@ mod tests {
 
         for permutation in all_suit_permutations() {
             let fixed_suits = (0..4)
-                .filter(|suit| permutation[*suit] == *suit)
+                .filter(|suit| permutation[*suit] == *suit as u32)
                 .count() as u64;
             let fixed_cards = fixed_suits * 13;
 
