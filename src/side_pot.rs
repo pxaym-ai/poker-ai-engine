@@ -167,12 +167,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_contribution_layer_with_no_eligible_winner() {
+    fn folded_only_upper_layer_is_added_to_existing_contestable_pot() {
         let players = [player(100.0, true), player(50.0, false)];
-        assert_eq!(
-            calculate_side_pots(&players),
-            Err(SidePotError::NoEligiblePlayerForPot)
-        );
+        let pots = calculate_side_pots(&players).unwrap();
+
+        assert_eq!(pots.len(), 1);
+        assert_pot(&pots[0], 150.0, 50.0, &[1]);
     }
 
     
