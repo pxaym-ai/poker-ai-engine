@@ -473,6 +473,8 @@ impl<G: LazyMccfrGame> LazyMccfrSolver<G> {
 
     pub fn iteration(&self) -> u64 { self.iteration }
     pub fn store(&self) -> &InformationSetStore { &self.store }
+    pub fn game(&self) -> &G { &self.game }
+    pub fn root(&self) -> &G::State { &self.root }
 
     pub fn step(&mut self) -> Result<LazyMccfrIterationStats, CfrTraversalError> {
         let mut visited_states = 0;
