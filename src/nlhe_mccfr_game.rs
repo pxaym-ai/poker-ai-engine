@@ -9,7 +9,7 @@ use crate::betting_round::{
 use crate::cfr_traversal::CfrTraversalError;
 use crate::hand_setup::{initialize_hand, HandSetupError};
 use crate::lazy_mccfr::{exact_traversal_inclusion_probability, LazyMccfrGame, LazyMccfrNode, LazyMccfrSolver, LazyMccfrIterationStats};
-use crate::information_set::{BettingHistoryInterner, InformationSetStore};
+use crate::information_set::{BettingHistoryEventKey, BettingHistoryInterner, InformationSetStore};
 use std::sync::Mutex;
 use crate::nlhe::{
     NlheConfig, NlheLazyDealError, NlheLazyDealState, NlheDealPhase,
@@ -453,7 +453,8 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             return Ok(Some(inclusion_probability));
         }
 
-        if self.abstraction.preflop_heads_up_second_actor_information_set_is_unique()
+        if !self.abstraction.private_hand_bucket_is_exact_combo_index()
+            && self.abstraction.preflop_heads_up_second_actor_information_set_is_unique()
             && self.abstraction.preflop_private_hand_bucket_is_order_invariant()
             && information_set.player as usize == traverser
             && information_set.street == Street::Preflop
@@ -675,10 +676,10 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             // actions; the complete traversal estimator below handles those.
         }
 
-        // Exact preflop inclusion for every information set, not only the
-        // immediate second-actor response. Enumerate the opponent's unordered
-        // hand, deal the target traverser's exact combo, then use the same
-        // sampled-opponent-action union enumerator as the MCCFR traversal.
+        // Exact preflop inclusion for every exact-combo information set.
+        // The complete history is resolved once, then replayed for each
+        // possible opponent hand. Only opponent actions are probabilistic:
+        // traverser actions are fully expanded by external sampling MCCFR.
         if self.abstraction.private_hand_bucket_is_exact_combo_index()
             && self.abstraction.preflop_private_hand_bucket_is_order_invariant()
             && information_set.player as usize == traverser
@@ -700,9 +701,12 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                 return Ok(None);
             }
 
-            // The root actor's first decision depends only on the traverser's
-            // exact combo; summing over all disjoint opponent hands gives this
-            // simple exact probability.
+            let target_history = self.history_interner.lock()
+                .map_err(|_| CfrTraversalError::InvalidGameState)?
+                .resolve(information_set.betting_history_id)
+                .ok_or(CfrTraversalError::InvalidGameState)?
+                .to_vec();
+
             if root.betting.current_player() == Some(traverser) {
                 let root_public = PublicGameState {
                     street: Street::Preflop,
@@ -727,45 +731,130 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             }
 
             let opponent = 1 - traverser;
+            let ordered_deal_count = available.len()
+                * (available.len() - 1)
+                * (available.len() - 2)
+                * (available.len() - 3);
+            let unordered_assignment_probability = 4.0 / ordered_deal_count as f64;
             let mut inclusion_probability = 0.0_f64;
+
             for first in 0..available.len() {
                 for second in (first + 1)..available.len() {
                     let opponent_hand = [available[first], available[second]];
                     if traverser_hand.iter().any(|card| opponent_hand.contains(card)) {
                         continue;
                     }
-                    let (seat_zero_hand, seat_one_hand) = if traverser == 0 {
-                        (traverser_hand, opponent_hand)
+                    let hands = if traverser == 0 {
+                        [traverser_hand, opponent_hand]
                     } else {
-                        (opponent_hand, traverser_hand)
+                        [opponent_hand, traverser_hand]
                     };
-                    let deal_order = [
-                        seat_zero_hand[0], seat_one_hand[0],
-                        seat_zero_hand[1], seat_one_hand[1],
-                    ];
+                    let mut betting = root.betting.clone();
+                    let mut history = Vec::with_capacity(target_history.len());
+                    let mut path_probability = 1.0_f64;
 
-                    let mut dealt = root.clone();
-                    let mut deal_probability = 1.0_f64;
-                    for card in deal_order {
-                        let remaining = dealt.deal.available_cards();
-                        let Some(position) = remaining.iter().position(|candidate| *candidate == card)
-                        else {
-                            return Err(CfrTraversalError::InvalidGameState);
+                    for event in &target_history {
+                        let actor = event.player as usize;
+                        if actor >= 2 || betting.current_player() != Some(actor) {
+                            path_probability = 0.0;
+                            break;
+                        }
+                        let public = PublicGameState {
+                            street: Street::Preflop,
+                            board: Vec::new(),
+                            players: betting.players().to_vec(),
+                            button: betting.button(),
+                            current_player: actor,
+                            pot_bb: betting.pot_bb(),
+                            current_bet_bb: betting.current_bet_bb(),
+                            min_raise_increment_bb: betting.min_raise_increment_bb(),
+                            betting_history: history.clone(),
                         };
-                        let draw = (position as f64 + 0.5) / remaining.len() as f64;
-                        let (next, probability) = self.sample_chance(&dealt, draw)?;
-                        deal_probability *= probability;
-                        dealt = next;
+                        let observation = NlhePlayerObservation::new(
+                            actor, hands[actor], public,
+                        ).map_err(|_| CfrTraversalError::InvalidGameState)?;
+                        let view = self.observation_decision_view(&observation, &betting)?;
+
+                        let expected_amount = f64::from_bits(event.amount_to_bb_bits);
+                        let action_index = view.actions().iter().position(|action| {
+                            match (event.action, action) {
+                                (1, PlayerAction::Fold) => true,
+                                (2, PlayerAction::Check) => true,
+                                (3, PlayerAction::Call) => true,
+                                (4, PlayerAction::BetTo(amount)) =>
+                                    (*amount - expected_amount).abs() <= 1e-9,
+                                (5, PlayerAction::RaiseTo(amount)) =>
+                                    (*amount - expected_amount).abs() <= 1e-9,
+                                (6, PlayerAction::AllIn) => true,
+                                _ => false,
+                            }
+                        });
+                        let Some(action_index) = action_index else {
+                            path_probability = 0.0;
+                            break;
+                        };
+
+                        if actor != traverser {
+                            let strategy = store.current_strategy_or_uniform(
+                                view.information_set, view.action_count(),
+                            ).map_err(CfrTraversalError::InformationSet)?;
+                            path_probability *= strategy[action_index];
+                            if path_probability <= 0.0 {
+                                break;
+                            }
+                        }
+
+                        view.apply_index(&mut betting, action_index)
+                            .map_err(|_| CfrTraversalError::InvalidGameTransition)?;
+                        let action_kind = match event.action {
+                            1 => BettingActionKind::Fold,
+                            2 => BettingActionKind::Check,
+                            3 => BettingActionKind::Call,
+                            4 => BettingActionKind::Bet,
+                            5 => BettingActionKind::Raise,
+                            6 => BettingActionKind::AllIn,
+                            _ => return Err(CfrTraversalError::InvalidGameState),
+                        };
+                        let amount_to_bb = betting.players()[actor].committed_this_street_bb;
+                        if amount_to_bb.to_bits() != event.amount_to_bb_bits {
+                            path_probability = 0.0;
+                            break;
+                        }
+                        history.push(BettingEvent {
+                            player: actor as u8,
+                            action: action_kind,
+                            amount_to_bb,
+                        });
                     }
 
-                    // Four within-hand card-order permutations represent the
-                    // same unordered exact combo assignment.
-                    if let Some(action_probability) = exact_traversal_inclusion_probability(
-                        self, &dealt, traverser, information_set, store, true,
-                    )? {
-                        inclusion_probability +=
-                            deal_probability * 4.0 * action_probability;
+                    if path_probability <= 0.0
+                        || betting.current_player() != Some(traverser)
+                    {
+                        continue;
                     }
+
+                    let public = PublicGameState {
+                        street: Street::Preflop,
+                        board: Vec::new(),
+                        players: betting.players().to_vec(),
+                        button: betting.button(),
+                        current_player: traverser,
+                        pot_bb: betting.pot_bb(),
+                        current_bet_bb: betting.current_bet_bb(),
+                        min_raise_increment_bb: betting.min_raise_increment_bb(),
+                        betting_history: history,
+                    };
+                    let observation = NlhePlayerObservation::new(
+                        traverser, traverser_hand, public,
+                    ).map_err(|_| CfrTraversalError::InvalidGameState)?;
+                    let target_view =
+                        self.observation_decision_view(&observation, &betting)?;
+                    if target_view.information_set != information_set {
+                        return Err(CfrTraversalError::InvalidGameState);
+                    }
+
+                    inclusion_probability +=
+                        unordered_assignment_probability * path_probability;
                 }
             }
 
