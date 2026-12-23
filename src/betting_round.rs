@@ -1,6 +1,6 @@
 use crate::nlhe::PublicPlayerState;
 
-const epsilon: f64 = 1e-9; // Test-only comparison tolerance; runtime uses chip-unit-scaled tolerance.
+const EPSILON: f64 = 1e-9; // Test-only comparison tolerance; runtime uses chip-unit-scaled tolerance.
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PlayerAction {
