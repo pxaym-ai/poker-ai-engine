@@ -48,7 +48,7 @@ fn proportional_rake_units(pot_units: u64, fraction: f64) -> u64 {
 fn rake_cap_units(cap_bb: Option<f64>, chip_unit_bb: f64) -> Result<Option<u64>, ShowdownError> {
     let Some(cap) = cap_bb else { return Ok(None); };
     let raw_units = cap / chip_unit_bb;
-    if !raw_units.is_finite() || raw_units < 0.0 || raw_units > u64::MAX as f64 {
+    if !raw_units.is_finite() || raw_units < 0.0 || raw_units >= u64::MAX as f64 {
         return Err(ShowdownError::InvalidRake);
     }
     let nearest = raw_units.round();
@@ -152,7 +152,7 @@ pub fn settle_showdown_with_rules(
             return Err(ShowdownError::InvalidContribution);
         }
         let units = player.total_committed_bb / chip_unit_bb;
-        if !units.is_finite() || units > u64::MAX as f64
+        if !units.is_finite() || units >= u64::MAX as f64
             || (units - units.round()).abs() > 1e-7_f64.max(units.abs() * 1e-10)
         {
             return Err(ShowdownError::ContributionNotAligned);
@@ -191,7 +191,7 @@ pub fn settle_showdown_with_rules(
     // across pots by largest remainder so each pot remains chip-aligned.
     let pot_units: Vec<u64> = pots.iter().map(|pot| {
         let units = pot.amount_bb / chip_unit_bb;
-        if !units.is_finite() || units < 0.0 || units > u64::MAX as f64
+        if !units.is_finite() || units < 0.0 || units >= u64::MAX as f64
             || (units - units.round()).abs() > 1e-7_f64.max(units.abs() * 1e-10)
         {
             None
@@ -335,7 +335,7 @@ pub fn settle_fold_with_rules(
             return Err(ShowdownError::InvalidContribution);
         }
         let units = player.total_committed_bb / chip_unit_bb;
-        if !units.is_finite() || units > u64::MAX as f64
+        if !units.is_finite() || units >= u64::MAX as f64
             || (units - units.round()).abs() > 1e-7_f64.max(units.abs() * 1e-10)
         {
             return Err(ShowdownError::ContributionNotAligned);
@@ -416,6 +416,14 @@ mod tests {
             c(Rank::Seven, Suit::Hearts), c(Rank::Nine, Suit::Spades),
             c(Rank::Jack, Suit::Clubs),
         ]
+    }
+
+    #[test]
+    fn rake_cap_rejects_the_u64_exclusive_chip_boundary() {
+        assert_eq!(
+            rake_cap_units(Some(u64::MAX as f64), 1.0),
+            Err(ShowdownError::InvalidRake)
+        );
     }
 
     #[test]
