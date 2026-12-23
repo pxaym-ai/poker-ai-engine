@@ -24,6 +24,36 @@ use crate::card::Card;
 use crate::showdown::{settle_fold, settle_showdown};
 use crate::street::Street;
 
+
+/// Exact probability of a particular street-ordered public board after the
+/// four private cards have been dealt. Burn-card identities are marginalized:
+/// flop cards are unordered, while turn and river positions are ordered.
+fn exact_public_board_deal_probability(cards_after_hole: usize, street: Street) -> Option<f64> {
+    let (board_cards, burns) = match street {
+        Street::Flop => (3, 1),
+        Street::Turn => (4, 2),
+        Street::River => (5, 3),
+        Street::Preflop => return None,
+    };
+    if cards_after_hole < board_cards + burns {
+        return None;
+    }
+    let flop_denominator = cards_after_hole
+        * (cards_after_hole - 1)
+        * (cards_after_hole - 2) / 6;
+    if flop_denominator == 0 {
+        return None;
+    }
+    let mut probability = 1.0 / flop_denominator as f64;
+    if street == Street::Turn || street == Street::River {
+        probability /= (cards_after_hole - 3) as f64;
+    }
+    if street == Street::River {
+        probability /= (cards_after_hole - 4) as f64;
+    }
+    Some(probability)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NlheMccfrInitError {
     HandSetup(HandSetupError),
@@ -584,38 +614,11 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             }
 
             let cards_after_hole = available.len() - 4;
-            let required_burn_cards = match information_set.street {
-                Street::Flop => 1,
-                Street::Turn => 2,
-                Street::River => 3,
-                Street::Preflop => return Ok(None),
+            let Some(board_probability) =
+                exact_public_board_deal_probability(cards_after_hole, information_set.street)
+            else {
+                return Ok(None);
             };
-            if cards_after_hole
-                < information_set.street.board_card_count() + required_burn_cards
-            {
-                return Ok(None);
-            }
-            let flop_denominator = cards_after_hole
-                * (cards_after_hole - 1)
-                * (cards_after_hole - 2) / 6;
-            if flop_denominator == 0 {
-                return Ok(None);
-            }
-            let mut board_probability = 1.0 / flop_denominator as f64;
-            if information_set.street == Street::Turn
-                || information_set.street == Street::River
-            {
-                if cards_after_hole <= 3 {
-                    return Ok(None);
-                }
-                board_probability /= (cards_after_hole - 3) as f64;
-            }
-            if information_set.street == Street::River {
-                if cards_after_hole <= 4 {
-                    return Ok(None);
-                }
-                board_probability /= (cards_after_hole - 4) as f64;
-            }
 
             let target_history = self.history_interner.lock()
                 .map_err(|_| CfrTraversalError::InvalidGameState)?
@@ -1560,6 +1563,64 @@ mod tests {
         // of rake. Dedicated cash-game tests opt into the production 3% rule.
         config.rake_fraction = 0.0;
         NlheMccfrGame::new(config, 0, &[], ExactVisibleBuckets).unwrap()
+    }
+
+    #[test]
+    fn public_board_probability_matches_explicit_burn_and_card_enumeration() {
+        fn visit(
+            deck_len: usize,
+            draw_count: usize,
+            used: &mut [bool],
+            draws: &mut Vec<usize>,
+            street: Street,
+            matches: &mut usize,
+            total: &mut usize,
+        ) {
+            if draws.len() == draw_count {
+                *total += 1;
+                let mut flop = draws[1..4].to_vec();
+                flop.sort_unstable();
+                let mut target_flop = vec![0, 1, 2];
+                target_flop.sort_unstable();
+                let matches_target = flop == target_flop
+                    && (street == Street::Flop || draws[5] == 3)
+                    && (street != Street::River || draws[7] == 4);
+                if matches_target { *matches += 1; }
+                return;
+            }
+            for card in 0..deck_len {
+                if used[card] { continue; }
+                used[card] = true;
+                draws.push(card);
+                visit(deck_len, draw_count, used, draws, street, matches, total);
+                draws.pop();
+                used[card] = false;
+            }
+        }
+
+        // Eight unseen cards are enough to enumerate every burn/public-card
+        // sequence through the river (8! = 40,320 ordered outcomes).
+        for (street, draw_count) in [
+            (Street::Flop, 4),
+            (Street::Turn, 6),
+            (Street::River, 8),
+        ] {
+            let mut used = vec![false; 8];
+            let mut draws = Vec::with_capacity(draw_count);
+            let mut matches = 0;
+            let mut total = 0;
+            visit(8, draw_count, &mut used, &mut draws, street,
+                &mut matches, &mut total);
+            let enumerated = matches as f64 / total as f64;
+            let formula = exact_public_board_deal_probability(8, street).unwrap();
+            assert!((enumerated - formula).abs() < 1e-12,
+                "{street:?}: enumerated={enumerated}, formula={formula}");
+        }
+
+        assert_eq!(exact_public_board_deal_probability(7, Street::River), None);
+        assert_eq!(exact_public_board_deal_probability(4, Street::Flop).is_some(), true);
+        assert_eq!(exact_public_board_deal_probability(3, Street::Flop), None);
+        assert_eq!(exact_public_board_deal_probability(8, Street::Preflop), None);
     }
 
     #[test]
