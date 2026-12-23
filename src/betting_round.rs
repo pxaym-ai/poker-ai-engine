@@ -457,7 +457,7 @@ mod tests {
     fn chip_unit_round_rejects_off_grid_initial_commitments() {
         let players = vec![player(9.995, 0.005, false, false), player(10.0, 0.0, false, false)];
         assert_eq!(
-            BettingRoundState::new_with_chip_unit(players, 0, 0, 0.005, 0.005, 1.0, 0.01),
+            BettingRoundState::new_with_chip_unit(players, 0, 0, 0.0, 0.0, 1.0, 0.01),
             Err(BettingRoundError::InvalidPlayerState)
         );
     }
