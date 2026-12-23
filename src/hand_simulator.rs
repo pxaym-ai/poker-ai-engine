@@ -303,6 +303,42 @@ mod tests {
     }
 
     #[test]
+    fn unequal_stacks_create_side_pot_and_refund_uncalled_excess() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 3;
+        config.rake_fraction = 0.0;
+        let mut hand = HandSimulator::new_with_stacks(config, 0, 0x51DE, &[10.0, 25.0, 40.0]).unwrap();
+
+        // Preflop: button calls, small blind completes, big blind checks.
+        assert_eq!(hand.current_actor(), Some(0));
+        hand.apply_action(0, PlayerAction::Call).unwrap();
+        hand.apply_action(1, PlayerAction::Call).unwrap();
+        hand.apply_action(2, PlayerAction::Check).unwrap();
+        assert_eq!(hand.street(), Street::Flop);
+
+        // Flop: the 25 BB small blind shoves; the big blind calls;
+        // the 10 BB button calls all-in. Only two players can contest
+        // the side-pot layer above the button's contribution.
+        assert_eq!(hand.current_actor(), Some(1));
+        assert!(hand.legal_actions().unwrap().contains(&PlayerAction::AllIn));
+        hand.apply_action(1, PlayerAction::AllIn).unwrap();
+        assert_eq!(hand.current_actor(), Some(2));
+        hand.apply_action(2, PlayerAction::Call).unwrap();
+        assert_eq!(hand.current_actor(), Some(0));
+        hand.apply_action(0, PlayerAction::Call).unwrap();
+
+        assert!(hand.is_complete());
+        let result = hand.result().unwrap();
+        assert_eq!(result.reason, HandEndReason::Showdown);
+        assert_eq!(result.board.len(), 5);
+        assert!((result.uncalled_refunds_bb[2] - 0.5).abs() < 1e-9);
+        assert!((result.uncalled_refunds_bb.iter().sum::<f64>() - 0.5).abs() < 1e-9);
+        assert!((result.settlement.total_pot_bb - 60.0).abs() < 1e-9);
+        let accounted = result.final_stacks_bb.iter().sum::<f64>() + result.settlement.rake_bb;
+        assert!((accounted - 75.0).abs() < 1e-7);
+    }
+
+    #[test]
     fn repeated_seed_produces_identical_complete_deal() {
         let config = NlheConfig::six_max_default();
         let a = HandSimulator::new(config, 2, 987654).unwrap();
