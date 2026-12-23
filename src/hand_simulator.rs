@@ -338,6 +338,42 @@ mod tests {
     }
 
     #[test]
+    fn postflop_fold_refunds_unmatched_raise_in_real_action_sequence() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 3;
+        config.rake_fraction = 0.03;
+        let initial_total = 100.0 + 50.0 + 100.0;
+        let mut hand = HandSimulator::new_with_stacks(config, 0, 0xA11CE, &[100.0, 50.0, 100.0]).unwrap();
+
+        // All three players see the flop.
+        hand.apply_action(0, PlayerAction::Call).unwrap();
+        hand.apply_action(1, PlayerAction::Call).unwrap();
+        hand.apply_action(2, PlayerAction::Check).unwrap();
+        assert_eq!(hand.street(), Street::Flop);
+
+        // SB bets 10 BB, BB folds, button raises to 20 BB, SB folds.
+        assert_eq!(hand.current_actor(), Some(1));
+        hand.apply_action(1, PlayerAction::BetTo(10.0)).unwrap();
+        assert_eq!(hand.current_actor(), Some(2));
+        hand.apply_action(2, PlayerAction::Fold).unwrap();
+        assert_eq!(hand.current_actor(), Some(0));
+        assert!(hand.legal_actions().unwrap().contains(&PlayerAction::RaiseTo(20.0)));
+        hand.apply_action(0, PlayerAction::RaiseTo(20.0)).unwrap();
+        assert_eq!(hand.current_actor(), Some(1));
+        hand.apply_action(1, PlayerAction::Fold).unwrap();
+
+        let result = hand.result().expect("fold sequence must finish the hand");
+        assert_eq!(result.reason, HandEndReason::EveryoneFolded);
+        // Button's unmatched 10 BB raise is returned. Contestable pot:
+        // 1 BB from each preflop player + 10 BB from the SB's flop bet.
+        assert!((result.settlement.uncalled_refunds_bb[0] - 10.0).abs() < 1e-9);
+        assert!((result.settlement.total_pot_bb - 13.0).abs() < 1e-9);
+        assert!((result.settlement.rake_bb - 0.39).abs() < 1e-9);
+        let accounted = result.final_stacks_bb.iter().sum::<f64>() + result.settlement.rake_bb;
+        assert!((accounted - initial_total).abs() < 1e-7);
+    }
+
+    #[test]
     fn repeated_seed_produces_identical_complete_deal() {
         let config = NlheConfig::six_max_default();
         let a = HandSimulator::new(config, 2, 987654).unwrap();
