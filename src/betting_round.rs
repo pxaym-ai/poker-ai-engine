@@ -222,12 +222,16 @@ impl BettingRoundState {
         let legal = self.legal_actions()?;
         let actor_state = self.players[actor];
         let max_to = actor_state.committed_this_street_bb + actor_state.stack_bb;
+        let can_make_a_wager = self.players.iter()
+            .filter(|candidate| !candidate.folded && !candidate.all_in)
+            .count() >= 2;
         let action_is_legal = match action {
             // Bet sizing is continuous in NLHE. legal_actions() exposes
             // representative minimum/all-in choices, while apply_action()
             // must also accept any target within the legal interval.
             PlayerAction::BetTo(target) => {
                 target.is_finite()
+                    && can_make_a_wager
                     && self.current_bet_bb <= EPSILON
                     && self.raise_rights[actor]
                     && target + EPSILON >= self.min_raise_increment_bb
@@ -236,6 +240,7 @@ impl BettingRoundState {
             }
             PlayerAction::RaiseTo(target) => {
                 target.is_finite()
+                    && can_make_a_wager
                     && self.current_bet_bb > EPSILON
                     && self.raise_rights[actor]
                     && target + EPSILON >= self.current_bet_bb + self.min_raise_increment_bb
