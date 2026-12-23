@@ -2804,4 +2804,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn heads_up_solver_facade_initializes_real_hu_blinds_and_root() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        let solver = NlheHeadsUpSolver::new(
+            config, 0, &[], AllHandsSameBucket, 0x4855,
+        ).unwrap();
+
+        assert_eq!(solver.iteration(), 0);
+        assert_eq!(solver.root_state().betting.current_player(), Some(0));
+        assert!((solver.root_state().betting.players()[0].committed_this_street_bb - 0.5).abs() < 1e-12);
+        assert!((solver.root_state().betting.players()[1].committed_this_street_bb - 1.0).abs() < 1e-12);
+        assert_eq!(solver.game().node(solver.root_state()).unwrap(), LazyMccfrNode::Chance);
+        assert!(solver.store().accumulated_average_strategy_snapshot().unwrap().is_empty());
+    }
+
+    #[test]
+    fn heads_up_solver_facade_rejects_multiway_configuration() {
+        let error = NlheHeadsUpSolver::new(
+            NlheConfig::six_max_default(), 0, &[], AllHandsSameBucket, 7,
+        ).unwrap_err();
+        assert_eq!(
+            error,
+            NlheHeadsUpSolverError::Initialization(NlheMccfrInitError::HeadsUpOnly),
+        );
+    }
+
 }
