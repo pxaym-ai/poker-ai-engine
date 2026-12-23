@@ -284,6 +284,26 @@ mod tests {
     }
 
     #[test]
+    fn multiway_fold_refunds_unique_uncalled_excess_before_postflop_rake() {
+        let players = [
+            player(100.0, false),
+            player(60.0, true),
+            player(40.0, true),
+        ];
+        let result = settle_fold(&players, 0.03, None, true).unwrap();
+
+        // The 40 BB unmatched top layer is returned to the remaining player.
+        // The 160 BB contestable pot then incurs 4.8 BB of uncapped rake.
+        assert!((result.uncalled_refunds_bb[0] - 40.0).abs() < EPSILON);
+        assert!((result.total_pot_bb - 160.0).abs() < EPSILON);
+        assert!((result.rake_bb - 4.8).abs() < EPSILON);
+        assert!((result.utilities[0] - 95.2).abs() < EPSILON);
+        assert!((result.utilities[1] + 60.0).abs() < EPSILON);
+        assert!((result.utilities[2] + 40.0).abs() < EPSILON);
+        assert!((result.utilities.iter().sum::<f64>() + result.rake_bb).abs() < EPSILON);
+    }
+
+    #[test]
     fn fold_settlement_requires_exactly_one_active_player() {
         let players = [player(10.0, false), player(10.0, false)];
         assert_eq!(
