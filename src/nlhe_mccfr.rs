@@ -363,6 +363,82 @@ pub fn exact_public_board_bucket(board: &[Card]) -> Option<u32> {
     Some(bucket)
 }
 
+fn all_suit_permutations() -> Vec<[u32; 4]> {
+    let mut permutations = Vec::with_capacity(24);
+    for first in 0..4 {
+        for second in 0..4 {
+            if second == first { continue; }
+            for third in 0..4 {
+                if third == first || third == second { continue; }
+                for fourth in 0..4 {
+                    if fourth == first || fourth == second || fourth == third { continue; }
+                    permutations.push([first, second, third, fourth]);
+                }
+            }
+        }
+    }
+    permutations
+}
+
+fn remap_card_suit(card: Card, permutation: [u32; 4]) -> Option<Card> {
+    let id = card.id() as u32;
+    if id >= 52 {
+        return None;
+    }
+    exact_card_from_id((id / 4) * 4 + permutation[(id % 4) as usize])
+}
+
+/// Canonical public-board key under global suit relabeling. Flop cards are
+/// unordered; turn and river retain their street order. This is only the
+/// public half of a joint hand/board suit-isomorphism key.
+pub fn canonical_public_board_suit_bucket(board: &[Card]) -> Option<u32> {
+    if !matches!(board.len(), 0 | 3 | 4 | 5) {
+        return None;
+    }
+    let mut unique = board.to_vec();
+    unique.sort_unstable_by_key(|card| card.id());
+    unique.dedup();
+    if unique.len() != board.len() {
+        return None;
+    }
+
+    all_suit_permutations().into_iter().filter_map(|permutation| {
+        let mapped: Option<Vec<Card>> = board.iter()
+            .map(|card| remap_card_suit(*card, permutation)).collect();
+        mapped.and_then(|cards| exact_public_board_bucket(&cards))
+    }).min()
+}
+
+/// Canonical private combo under the stabilizer of the canonical public board.
+/// The suit mapping is chosen jointly: all permutations producing the same
+/// minimal board key are considered, then the smallest exact combo key wins.
+/// This preserves suit relationships such as flush draws and blockers.
+pub fn canonical_private_hand_bucket_for_board(
+    hole_cards: [Card; 2],
+    board: &[Card],
+) -> Option<u32> {
+    if hole_cards[0] == hole_cards[1]
+        || board.contains(&hole_cards[0])
+        || board.contains(&hole_cards[1])
+    {
+        return None;
+    }
+    let canonical_board = canonical_public_board_suit_bucket(board)?;
+    all_suit_permutations().into_iter().filter_map(|permutation| {
+        let mapped_board: Option<Vec<Card>> = board.iter()
+            .map(|card| remap_card_suit(*card, permutation)).collect();
+        let mapped_board = mapped_board?;
+        if exact_public_board_bucket(&mapped_board) != Some(canonical_board) {
+            return None;
+        }
+        let mapped_hand = [
+            remap_card_suit(hole_cards[0], permutation)?,
+            remap_card_suit(hole_cards[1], permutation)?,
+        ];
+        exact_private_hand_bucket(mapped_hand)
+    }).min()
+}
+
 /// Decode an exact board key into canonical flop order plus turn/river order.
 pub fn exact_public_board_from_bucket(bucket: u32, street: Street) -> Option<Vec<Card>> {
     let count = street.board_card_count();
@@ -859,6 +935,56 @@ mod tests {
         let view_a = observation_a.abstracted_decision_view(&betting, &abstraction).unwrap();
         let view_b = observation_b.abstracted_decision_view(&betting, &abstraction).unwrap();
         assert_eq!(view_a.information_set, view_b.information_set);
+    }
+
+    #[test]
+    fn joint_suit_isomorphism_keys_preserve_hand_board_suit_relationships() {
+        let board = [
+            card(Rank::Ace, Suit::Spades),
+            card(Rank::King, Suit::Diamonds),
+            card(Rank::Two, Suit::Clubs),
+        ];
+        let hand = [
+            card(Rank::Queen, Suit::Spades),
+            card(Rank::Jack, Suit::Spades),
+        ];
+        let board_key = canonical_public_board_suit_bucket(&board).unwrap();
+        let hand_key = canonical_private_hand_bucket_for_board(hand, &board).unwrap();
+
+        for permutation in all_suit_permutations() {
+            let mapped_board: Vec<Card> = board.iter()
+                .map(|value| remap_card_suit(*value, permutation).unwrap()).collect();
+            let mapped_hand = [
+                remap_card_suit(hand[0], permutation).unwrap(),
+                remap_card_suit(hand[1], permutation).unwrap(),
+            ];
+            assert_eq!(canonical_public_board_suit_bucket(&mapped_board), Some(board_key));
+            assert_eq!(
+                canonical_private_hand_bucket_for_board(mapped_hand, &mapped_board),
+                Some(hand_key),
+            );
+        }
+
+        let heart_hand = [
+            card(Rank::Queen, Suit::Hearts),
+            card(Rank::Jack, Suit::Hearts),
+        ];
+        assert_ne!(
+            canonical_private_hand_bucket_for_board(heart_hand, &board),
+            Some(hand_key),
+            "a flush draw in the unrepresented suit must not merge with a board-suit draw",
+        );
+
+        let turn = card(Rank::Nine, Suit::Hearts);
+        let river = card(Rank::Eight, Suit::Spades);
+        let turn_river = [board[0], board[1], board[2], turn, river];
+        let river_turn = [board[0], board[1], board[2], river, turn];
+        assert_ne!(
+            canonical_public_board_suit_bucket(&turn_river),
+            canonical_public_board_suit_bucket(&river_turn),
+            "turn and river positions are strategically distinct",
+        );
+        assert_eq!(canonical_public_board_suit_bucket(&[board[0], board[0], board[2]]), None);
     }
 
     #[test]
