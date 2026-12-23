@@ -387,16 +387,17 @@ mod tests {
     }
 
     #[test]
-    fn does_not_refund_uncalled_excess_to_a_folded_unique_top_contributor() {
+    fn folded_only_upper_contribution_is_awarded_to_the_live_player() {
         let players = [player(100.0, true), player(50.0, false)];
         let hands = [
             [c(Rank::Ace, Suit::Spades), c(Rank::Ace, Suit::Hearts)],
             [c(Rank::King, Suit::Spades), c(Rank::King, Suit::Hearts)],
         ];
-        assert_eq!(
-            settle_showdown(&players, &hands, &board(), 0.0, None),
-            Err(ShowdownError::SidePot(SidePotError::NoEligiblePlayerForPot))
-        );
+        let result = settle_showdown(&players, &hands, &board(), 0.0, None).unwrap();
+
+        assert!((result.total_pot_bb - 150.0).abs() < EPSILON);
+        assert!((result.utilities[0] + 100.0).abs() < EPSILON);
+        assert!((result.utilities[1] - 100.0).abs() < EPSILON);
     }
 
     #[test]
