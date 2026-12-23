@@ -22,6 +22,7 @@ pub enum ShowdownError {
     InvalidBoardCount,
     DuplicateCard,
     InvalidRake,
+    InvalidFoldState,
     InvalidContribution,
     Evaluation(EvalError),
     SidePot(SidePotError),
@@ -146,6 +147,87 @@ pub fn settle_showdown(
     })
 }
 
+
+/// Settle a hand that ends because every player except one has folded.
+///
+/// A uniquely unmatched top contribution by the remaining player is returned
+/// before rake is calculated. Rake is charged only when the caller confirms
+/// that the flop was dealt. Utilities are net of each player's full
+/// contribution and therefore sum to negative rake.
+pub fn settle_fold(
+    players: &[PublicPlayerState],
+    rake_fraction: f64,
+    rake_cap_bb: Option<f64>,
+    flop_dealt: bool,
+) -> Result<ShowdownResult, ShowdownError> {
+    if !(2..=9).contains(&players.len()) {
+        return Err(ShowdownError::InvalidPlayerCount);
+    }
+    if !rake_fraction.is_finite()
+        || !(0.0..=1.0).contains(&rake_fraction)
+        || rake_cap_bb.is_some_and(|cap| !cap.is_finite() || cap < 0.0)
+    {
+        return Err(ShowdownError::InvalidRake);
+    }
+
+    let active: Vec<usize> = players.iter().enumerate()
+        .filter_map(|(index, player)| (!player.folded).then_some(index))
+        .collect();
+    if active.len() != 1 {
+        return Err(ShowdownError::InvalidFoldState);
+    }
+    for player in players {
+        if !player.total_committed_bb.is_finite() || player.total_committed_bb < 0.0 {
+            return Err(ShowdownError::InvalidContribution);
+        }
+    }
+
+    let mut refunds = vec![0.0; players.len()];
+    let mut levels: Vec<f64> = players.iter()
+        .map(|player| player.total_committed_bb)
+        .collect();
+    levels.sort_by(f64::total_cmp);
+    levels.dedup_by(|a, b| *a == *b);
+    if let Some(&highest) = levels.last() {
+        let top: Vec<usize> = players.iter().enumerate()
+            .filter_map(|(index, player)|
+                (player.total_committed_bb == highest).then_some(index))
+            .collect();
+        if top.len() == 1 && top[0] == active[0] && levels.len() >= 2 {
+            let second = levels[levels.len() - 2];
+            refunds[top[0]] = (highest - second).max(0.0);
+        }
+    }
+
+    let contributed: f64 = players.iter()
+        .map(|player| player.total_committed_bb)
+        .sum();
+    if !contributed.is_finite() {
+        return Err(ShowdownError::InvalidContribution);
+    }
+    let refund_total: f64 = refunds.iter().sum();
+    let total_pot_bb = contributed - refund_total;
+    let requested_rake = if flop_dealt {
+        total_pot_bb * rake_fraction
+    } else {
+        0.0
+    };
+    let rake_bb = rake_cap_bb.map_or(requested_rake, |cap| requested_rake.min(cap));
+
+    let mut payouts = refunds.clone();
+    payouts[active[0]] += total_pot_bb - rake_bb;
+    let utilities = payouts.iter().zip(players.iter())
+        .map(|(payout, player)| payout - player.total_committed_bb)
+        .collect();
+
+    Ok(ShowdownResult {
+        utilities,
+        total_pot_bb,
+        uncalled_refunds_bb: refunds,
+        rake_bb,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,6 +249,47 @@ mod tests {
             c(Rank::Seven, Suit::Hearts), c(Rank::Nine, Suit::Spades),
             c(Rank::Jack, Suit::Clubs),
         ]
+    }
+
+    #[test]
+    fn postflop_fold_collects_uncapped_rake_and_preserves_chip_accounting() {
+        let players = [player(10.0, false), player(10.0, true)];
+        let result = settle_fold(&players, 0.03, None, true).unwrap();
+        assert!((result.total_pot_bb - 20.0).abs() < EPSILON);
+        assert!((result.rake_bb - 0.6).abs() < EPSILON);
+        assert!((result.utilities[0] - 9.4).abs() < EPSILON);
+        assert!((result.utilities[1] + 10.0).abs() < EPSILON);
+        assert!((result.utilities.iter().sum::<f64>() + result.rake_bb).abs() < EPSILON);
+    }
+
+    #[test]
+    fn preflop_fold_does_not_collect_rake() {
+        let players = [player(10.0, false), player(10.0, true)];
+        let result = settle_fold(&players, 0.03, None, false).unwrap();
+        assert_eq!(result.rake_bb, 0.0);
+        assert!((result.utilities[0] - 10.0).abs() < EPSILON);
+        assert!((result.utilities[1] + 10.0).abs() < EPSILON);
+        assert!(result.utilities.iter().sum::<f64>().abs() < EPSILON);
+    }
+
+    #[test]
+    fn fold_returns_unmatched_winner_excess_before_calculating_rake() {
+        let players = [player(100.0, false), player(50.0, true)];
+        let result = settle_fold(&players, 0.03, None, true).unwrap();
+        assert!((result.total_pot_bb - 100.0).abs() < EPSILON);
+        assert!((result.rake_bb - 3.0).abs() < EPSILON);
+        assert!((result.utilities[0] - 47.0).abs() < EPSILON);
+        assert!((result.utilities[1] + 50.0).abs() < EPSILON);
+        assert!((result.utilities.iter().sum::<f64>() + 3.0).abs() < EPSILON);
+    }
+
+    #[test]
+    fn fold_settlement_requires_exactly_one_active_player() {
+        let players = [player(10.0, false), player(10.0, false)];
+        assert_eq!(
+            settle_fold(&players, 0.03, None, true),
+            Err(ShowdownError::InvalidFoldState)
+        );
     }
 
     #[test]
