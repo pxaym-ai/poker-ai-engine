@@ -1,7 +1,7 @@
 use crate::betting_round::{BettingRoundError, BettingRoundState, PlayerAction};
 use crate::hand_setup::{initialize_hand_with_stacks, HandSetupError};
 use crate::nlhe::{deal_holdem, DealError, HoldemDeal, NlheConfig, PublicPlayerState};
-use crate::showdown::{settle_fold, settle_showdown_with_rules, ShowdownError, ShowdownResult};
+use crate::showdown::{settle_fold_with_rules, settle_showdown_with_rules, ShowdownError, ShowdownResult};
 use crate::street::Street;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -148,9 +148,9 @@ impl HandSimulator {
     fn finish_or_advance(&mut self) -> Result<(), HandSimulatorError> {
         let active = self.players.iter().filter(|p| !p.folded).count();
         if active == 1 {
-            let result = settle_fold(
+            let result = settle_fold_with_rules(
                 &self.players, self.config.rake_fraction, self.config.rake_cap_bb,
-                self.board_count >= 3,
+                self.board_count >= 3, self.config.chip_unit_bb,
             )?;
             self.finish(HandEndReason::EveryoneFolded, result);
             return Ok(());
