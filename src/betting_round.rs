@@ -1,6 +1,6 @@
 use crate::nlhe::PublicPlayerState;
 
-const EPSILON: f64 = 1e-9;
+const EPSILON: f64 = 1e-9; // Test-only comparison tolerance; runtime uses chip-unit-scaled tolerance.
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PlayerAction {
@@ -91,6 +91,7 @@ impl BettingRoundState {
         if !aligned(pot_bb) || !aligned(current_bet_bb) || !aligned(min_raise_increment_bb) {
             return Err(BettingRoundError::InvalidAmounts);
         }
+        let epsilon = chip_unit_bb * 1e-8;
         let mut maximum_commitment = 0.0_f64;
         for player in &players {
             if !player.stack_bb.is_finite() || player.stack_bb < 0.0
@@ -100,9 +101,9 @@ impl BettingRoundState {
                 || !aligned(player.total_committed_bb)
                 || player.committed_this_street_bb < 0.0
                 || !player.total_committed_bb.is_finite()
-                || player.total_committed_bb + EPSILON < player.committed_this_street_bb
-                || (player.all_in && player.stack_bb > EPSILON)
-                || (player.stack_bb <= EPSILON && !player.all_in && !player.folded)
+                || player.total_committed_bb + epsilon < player.committed_this_street_bb
+                || (player.all_in && player.stack_bb > epsilon)
+                || (player.stack_bb <= epsilon && !player.all_in && !player.folded)
                 || (player.folded && player.all_in)
             {
                 return Err(BettingRoundError::InvalidPlayerState);
@@ -111,7 +112,7 @@ impl BettingRoundState {
                 maximum_commitment = maximum_commitment.max(player.committed_this_street_bb);
             }
         }
-        if (maximum_commitment - current_bet_bb).abs() > 1e-8 {
+        if (maximum_commitment - current_bet_bb).abs() > epsilon {
             return Err(BettingRoundError::InvalidCurrentBet);
         }
         if players[first_actor].folded || players[first_actor].all_in {
@@ -182,6 +183,7 @@ impl BettingRoundState {
             return Err(BettingRoundError::NoActionAvailable);
         }
         let player = self.players[actor];
+        let epsilon = self.chip_unit_bb * 1e-8;
         let to_call = (self.current_bet_bb - player.committed_this_street_bb).max(0.0);
         let max_to = player.committed_this_street_bb + player.stack_bb;
         let can_make_a_wager = self.players.iter()
@@ -189,11 +191,11 @@ impl BettingRoundState {
             .count() >= 2;
         let mut actions = Vec::new();
 
-        if to_call > EPSILON {
+        if to_call > epsilon {
             actions.push(PlayerAction::Fold);
             actions.push(PlayerAction::Call);
             if can_make_a_wager && self.raise_rights[actor]
-                && max_to > self.current_bet_bb + EPSILON {
+                && max_to > self.current_bet_bb + epsilon {
                 let minimum_raise_to = self.current_bet_bb + self.min_raise_increment_bb;
                 if max_to >= minimum_raise_to {
                     actions.push(PlayerAction::RaiseTo(minimum_raise_to));
@@ -201,8 +203,8 @@ impl BettingRoundState {
                 // Include an all-in only when it is a distinct size. A short
                 // all-in raise is legal but does not reopen raising for others.
                 if max_to > self.current_bet_bb + EPSILON
-                    && ((max_to + EPSILON < minimum_raise_to)
-                        || (max_to > minimum_raise_to + EPSILON))
+                    && ((max_to + epsilon < minimum_raise_to)
+                        || (max_to > minimum_raise_to + epsilon))
                 {
                     actions.push(PlayerAction::AllIn);
                 }
@@ -211,7 +213,7 @@ impl BettingRoundState {
             actions.push(PlayerAction::Check);
             if can_make_a_wager && self.raise_rights[actor]
                 && max_to > self.current_bet_bb + EPSILON {
-                if self.current_bet_bb > EPSILON {
+                if self.current_bet_bb > epsilon {
                     // A player who has matched a live bet (notably the big
                     // blind preflop) may check or raise; this is not a new bet.
                     let minimum_raise_to =
@@ -230,8 +232,8 @@ impl BettingRoundState {
                     if max_to >= minimum_bet_to {
                         actions.push(PlayerAction::BetTo(minimum_bet_to.min(max_to)));
                     }
-                    if max_to > minimum_bet_to + EPSILON
-                        || max_to + EPSILON < minimum_bet_to
+                    if max_to > minimum_bet_to + epsilon
+                        || max_to + epsilon < minimum_bet_to
                     {
                         // A stack shorter than the minimum opening bet may
                         // still wager all-in; avoid duplicating an exact min bet.
@@ -254,6 +256,7 @@ impl BettingRoundState {
         let legal = self.legal_actions()?;
         let actor_state = self.players[actor];
         let max_to = actor_state.committed_this_street_bb + actor_state.stack_bb;
+        let epsilon = self.chip_unit_bb * 1e-8;
         let can_make_a_wager = self.players.iter()
             .filter(|candidate| !candidate.folded && !candidate.all_in)
             .count() >= 2;
@@ -265,23 +268,23 @@ impl BettingRoundState {
                 target.is_finite()
                     && is_chip_aligned(target, self.chip_unit_bb)
                     && can_make_a_wager
-                    && self.current_bet_bb <= EPSILON
+                    && self.current_bet_bb <= epsilon
                     && self.raise_rights[actor]
-                    && target + EPSILON >= self.min_raise_increment_bb
-                    && target > self.current_bet_bb + EPSILON
-                    && target <= max_to + EPSILON
+                    && target + epsilon >= self.min_raise_increment_bb
+                    && target > self.current_bet_bb + epsilon
+                    && target <= max_to + epsilon
             }
             PlayerAction::RaiseTo(target) => {
                 target.is_finite()
                     && is_chip_aligned(target, self.chip_unit_bb)
                     && can_make_a_wager
-                    && self.current_bet_bb > EPSILON
+                    && self.current_bet_bb > epsilon
                     && self.raise_rights[actor]
-                    && target + EPSILON >= self.current_bet_bb + self.min_raise_increment_bb
+                    && target + epsilon >= self.current_bet_bb + self.min_raise_increment_bb
                     && target > self.current_bet_bb + EPSILON
                     && target <= max_to + EPSILON
             }
-            _ => legal.iter().any(|candidate| same_action(*candidate, action)),
+            _ => legal.iter().any(|candidate| same_action(*candidate, action, epsilon)),
         };
         if !action_is_legal {
             return Err(BettingRoundError::IllegalAction);
@@ -300,12 +303,12 @@ impl BettingRoundState {
             PlayerAction::Call => {
                 let amount = (self.current_bet_bb - player.committed_this_street_bb)
                     .max(0.0).min(player.stack_bb);
-                let committed = commit(player, amount);
+                let committed = commit(player, amount, self.chip_unit_bb);
                 self.pot_bb += committed;
             }
             PlayerAction::BetTo(target) | PlayerAction::RaiseTo(target) => {
                 let amount = target - player.committed_this_street_bb;
-                if amount <= EPSILON || amount > player.stack_bb + EPSILON {
+                if amount <= epsilon || amount > player.stack_bb + epsilon {
                     return Err(BettingRoundError::IllegalAction);
                 }
                 let committed = commit(player, amount);
@@ -317,7 +320,7 @@ impl BettingRoundState {
                 let target = player.committed_this_street_bb + amount;
                 let committed = commit(player, amount);
                 self.pot_bb += committed;
-                if target > self.current_bet_bb + EPSILON {
+                if target > self.current_bet_bb + epsilon {
                     self.current_bet_bb = target;
                 }
             }
@@ -325,10 +328,10 @@ impl BettingRoundState {
 
         self.last_action_bet_bb[actor] = self.current_bet_bb;
 
-        let increased_bet = self.current_bet_bb > previous_bet + EPSILON;
+        let increased_bet = self.current_bet_bb > previous_bet + epsilon;
         if increased_bet {
             let raise_increment = self.current_bet_bb - previous_bet;
-            let is_full_raise = raise_increment + EPSILON >= self.min_raise_increment_bb;
+            let is_full_raise = raise_increment + epsilon >= self.min_raise_increment_bb;
             if is_full_raise {
                 self.min_raise_increment_bb = raise_increment;
                 for index in 0..self.players.len() {
@@ -342,7 +345,7 @@ impl BettingRoundState {
                 // but do not restore raise rights to players who already acted.
                 for index in 0..self.players.len() {
                     if index != actor && !self.players[index].folded && !self.players[index].all_in
-                        && self.players[index].committed_this_street_bb + EPSILON < self.current_bet_bb
+                        && self.players[index].committed_this_street_bb + epsilon < self.current_bet_bb
                     {
                         self.pending[index] = true;
                         // Several short all-ins can cumulatively reach a full
@@ -350,7 +353,7 @@ impl BettingRoundState {
                         // increase since their last action reaches the full
                         // raise increment, as required by NLHE rules.
                         if self.current_bet_bb - self.last_action_bet_bb[index]
-                            + EPSILON >= self.min_raise_increment_bb
+                            + epsilon >= self.min_raise_increment_bb
                         {
                             self.raise_rights[index] = true;
                         }
@@ -389,23 +392,23 @@ fn is_chip_aligned(amount: f64, chip_unit_bb: f64) -> bool {
         && (units - units.round()).abs() <= 1e-7_f64.max(units.abs() * 1e-10)
 }
 
-fn commit(player: &mut PublicPlayerState, amount: f64) -> f64 {
+fn commit(player: &mut PublicPlayerState, amount: f64, chip_unit_bb: f64) -> f64 {
     let committed = amount.min(player.stack_bb);
     player.stack_bb = (player.stack_bb - committed).max(0.0);
     player.committed_this_street_bb += committed;
     player.total_committed_bb += committed;
-    player.all_in = player.stack_bb <= EPSILON;
+    player.all_in = player.stack_bb <= chip_unit_bb * 1e-8;
     committed
 }
 
-fn same_action(left: PlayerAction, right: PlayerAction) -> bool {
+fn same_action(left: PlayerAction, right: PlayerAction, epsilon: f64) -> bool {
     match (left, right) {
         (PlayerAction::Fold, PlayerAction::Fold)
         | (PlayerAction::Check, PlayerAction::Check)
         | (PlayerAction::Call, PlayerAction::Call)
         | (PlayerAction::AllIn, PlayerAction::AllIn) => true,
         (PlayerAction::BetTo(a), PlayerAction::BetTo(b))
-        | (PlayerAction::RaiseTo(a), PlayerAction::RaiseTo(b)) => (a - b).abs() <= EPSILON,
+        | (PlayerAction::RaiseTo(a), PlayerAction::RaiseTo(b)) => (a - b).abs() <= epsilon,
         _ => false,
     }
 }
@@ -422,6 +425,26 @@ mod tests {
             folded,
             all_in,
         }
+    }
+
+
+    #[test]
+    fn tiny_chip_units_do_not_turn_real_stacks_or_bets_into_zero() {
+        let unit = 1e-10;
+        let players = vec![
+            player(2e-10, 0.0, false, false),
+            player(2e-10, 0.0, false, false),
+        ];
+        let mut round = BettingRoundState::new_with_chip_unit(
+            players, 0, 0, 0.0, 0.0, 1e-10, unit,
+        ).unwrap();
+        assert!(round.legal_actions().unwrap().contains(&PlayerAction::BetTo(1e-10)));
+        round.apply_action(0, PlayerAction::BetTo(1e-10)).unwrap();
+        assert_eq!(round.current_player(), Some(1));
+        assert!(round.legal_actions().unwrap().contains(&PlayerAction::Call));
+        round.apply_action(1, PlayerAction::Call).unwrap();
+        assert!(round.players()[1].all_in);
+        assert_eq!(round.players()[1].stack_bb, 1e-10);
     }
 
     #[test]
