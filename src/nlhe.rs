@@ -581,10 +581,14 @@ impl XorShift64 {
     /// This avoids modulo bias in Fisher-Yates deck shuffling.
     fn next_bounded(&mut self, upper: u64) -> u64 {
         assert!(upper > 0);
-        let threshold = upper.wrapping_neg() % upper;
+        // XorShift64 is seeded with a non-zero state and never emits zero,
+        // so its output domain has exactly u64::MAX values: 1..=u64::MAX.
+        // Shift that domain to 0..u64::MAX-1 and reject the incomplete tail.
+        let range = u64::MAX;
+        let limit = range - range % upper;
         loop {
-            let value = self.next();
-            if value >= threshold {
+            let value = self.next() - 1;
+            if value < limit {
                 return value % upper;
             }
         }
