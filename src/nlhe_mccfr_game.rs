@@ -467,7 +467,6 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                 .resolve(information_set.betting_history_id)
                 .ok_or(CfrTraversalError::InvalidGameState)?
                 .to_vec();
-            let opponent = 1 - traverser;
             let ordered_deal_count = available.len()
                 * (available.len() - 1)
                 * (available.len() - 2)
