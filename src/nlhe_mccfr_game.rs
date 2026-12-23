@@ -3905,6 +3905,75 @@ mod tests {
             "multiway traverser-root inclusion {actual}, expected 0.12");
     }
 
+    #[test]
+    fn three_player_postflop_multiway_inclusion_supports_traverser_root_actor() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 3;
+        let (game, mut root) =
+            NlheMccfrGame::new(config, 1, &[], MultiwayExactBuckets).unwrap();
+
+        for draw in [0.0, 0.0, 0.0, 0.0, 0.0, 0.0] {
+            root = game.sample_chance(&root, draw).unwrap().0;
+        }
+        for _ in 0..6 {
+            if root.betting.is_complete() { break; }
+            let view = game.decision_view(&root).unwrap();
+            let action = view.actions().iter()
+                .position(|action| *action == PlayerAction::Call)
+                .or_else(|| view.actions().iter()
+                    .position(|action| *action == PlayerAction::Check))
+                .expect("three-way preflop call/check action");
+            root = game.apply_action(&root, action).unwrap();
+        }
+        assert!(root.betting.is_complete());
+        while root.deal.board().len() < 3 {
+            root = game.sample_chance(&root, 0.0).unwrap().0;
+        }
+        assert_eq!(root.betting.current_player(), Some(2));
+
+        // Player 2 (the traverser) bets, player 0 samples a raise, and
+        // player 1 samples a fold. The target is player 2's next decision.
+        let traverser_view = game.decision_view(&root).unwrap();
+        let bet = traverser_view.actions().iter()
+            .position(|action| matches!(action, PlayerAction::BetTo(_))).unwrap();
+        let after_bet = game.apply_action(&root, bet).unwrap();
+
+        let opponent_first = game.decision_view(&after_bet).unwrap();
+        assert_eq!(opponent_first.player, 0);
+        let raise = opponent_first.actions().iter()
+            .position(|action| matches!(action, PlayerAction::RaiseTo(_))).unwrap();
+        let after_raise = game.apply_action(&after_bet, raise).unwrap();
+
+        let opponent_second = game.decision_view(&after_raise).unwrap();
+        assert_eq!(opponent_second.player, 1);
+        let fold = opponent_second.actions().iter()
+            .position(|action| *action == PlayerAction::Fold).unwrap();
+        let after_fold = game.apply_action(&after_raise, fold).unwrap();
+        let target = game.decision_view(&after_fold).unwrap();
+        assert_eq!(target.player, 2);
+
+        let mut store = InformationSetStore::new();
+        let call = opponent_first.actions().iter()
+            .position(|action| *action == PlayerAction::Call).unwrap();
+        let mut first_policy = vec![0.0; opponent_first.action_count()];
+        first_policy[call] = 3.0;
+        first_policy[raise] = 2.0;
+        store.add_regret_deltas(opponent_first.information_set, &first_policy).unwrap();
+
+        let call = opponent_second.actions().iter()
+            .position(|action| *action == PlayerAction::Call).unwrap();
+        let mut second_policy = vec![0.0; opponent_second.action_count()];
+        second_policy[fold] = 3.0;
+        second_policy[call] = 7.0;
+        store.add_regret_deltas(opponent_second.information_set, &second_policy).unwrap();
+
+        let actual = game.average_strategy_inclusion_probability_with_store(
+            &root, target.information_set, 2, &store,
+        ).unwrap().unwrap();
+        assert!((actual - 0.12).abs() < 1e-12,
+            "multiway traverser-root inclusion {actual}, expected 0.12");
+    }
+
     /// Real three-player NLHE traversal used to validate the multiway
     /// Horvitz-Thompson average-strategy estimator. It stops at the other
     /// target when computing an inclusion probability, and after the target
