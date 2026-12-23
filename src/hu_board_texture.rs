@@ -123,8 +123,81 @@ pub fn is_lossy_texture_collision(
     hu_board_coarse_texture_candidate(left) == hu_board_coarse_texture_candidate(right)
         && left != right
 }
-\n#[cfg(test)]
+
+#[cfg(test)]
 mod tests {
+    #[test]
+    fn coarse_collision_can_change_exact_flush_kicker_value() {
+        use crate::evaluator::evaluate;
+
+        let board_a = [
+            c(Rank::Ace, Suit::Spades), c(Rank::King, Suit::Spades),
+            c(Rank::Queen, Suit::Diamonds), c(Rank::Jack, Suit::Spades),
+            c(Rank::Ten, Suit::Diamonds),
+        ];
+        let board_b = [
+            c(Rank::Ace, Suit::Spades), c(Rank::King, Suit::Diamonds),
+            c(Rank::Queen, Suit::Spades), c(Rank::Jack, Suit::Spades),
+            c(Rank::Ten, Suit::Diamonds),
+        ];
+        let sig_a = hu_board_texture_signature(&board_a).unwrap();
+        let sig_b = hu_board_texture_signature(&board_b).unwrap();
+        assert!(is_lossy_texture_collision(&sig_a, &sig_b));
+
+        let hole = [c(Rank::Nine, Suit::Spades), c(Rank::Eight, Suit::Spades)];
+        let mut hand_a = board_a.to_vec();
+        hand_a.extend(hole);
+        let mut hand_b = board_b.to_vec();
+        hand_b.extend(hole);
+        let value_a = evaluate(&hand_a).unwrap();
+        let value_b = evaluate(&hand_b).unwrap();
+        assert_eq!(value_a.category, crate::evaluator::HandCategory::Flush);
+        assert_eq!(value_b.category, crate::evaluator::HandCategory::Flush);
+        assert_ne!(value_a, value_b);
+        assert!(value_a > value_b);
+    }
+
+    #[test]
+    fn coarse_candidate_detects_rank_to_suit_assignment_collisions() {
+        let board_a = [
+            c(Rank::Ace, Suit::Spades),
+            c(Rank::King, Suit::Spades),
+            c(Rank::Queen, Suit::Diamonds),
+        ];
+        let board_b = [
+            c(Rank::Ace, Suit::Spades),
+            c(Rank::King, Suit::Diamonds),
+            c(Rank::Queen, Suit::Spades),
+        ];
+        let sig_a = hu_board_texture_signature(&board_a).unwrap();
+        let sig_b = hu_board_texture_signature(&board_b).unwrap();
+        assert_eq!(
+            hu_board_coarse_texture_candidate(&sig_a),
+            hu_board_coarse_texture_candidate(&sig_b),
+        );
+        assert_ne!(sig_a, sig_b);
+        assert!(is_lossy_texture_collision(&sig_a, &sig_b));
+    }
+
+    #[test]
+    fn coarse_candidate_keeps_absolute_rank_and_street_runout_order() {
+        let flop = [
+            c(Rank::Ace, Suit::Spades),
+            c(Rank::King, Suit::Diamonds),
+            c(Rank::Two, Suit::Clubs),
+        ];
+        let turn = c(Rank::Queen, Suit::Hearts);
+        let river = c(Rank::Ten, Suit::Spades);
+        let a = [flop[0], flop[1], flop[2], turn, river];
+        let b = [flop[0], flop[1], flop[2], river, turn];
+        let sig_a = hu_board_texture_signature(&a).unwrap();
+        let sig_b = hu_board_texture_signature(&b).unwrap();
+        assert_ne!(
+            hu_board_coarse_texture_candidate(&sig_a),
+            hu_board_coarse_texture_candidate(&sig_b),
+        );
+    }
+
     use super::*;
     use crate::card::{Rank, Suit};
 
