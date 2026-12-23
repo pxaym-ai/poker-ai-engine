@@ -515,6 +515,12 @@ pub trait NlheInformationSetAbstraction {
     ) -> Option<Vec<([Card; 2], Vec<Card>)>> {
         None
     }
+    /// True when the returned joint preimages form one uniform global-suit
+    /// orbit and every member has identical action/chance probabilities.
+    /// This permits summing the orbit by multiplying one representative.
+    fn private_hand_board_preimages_are_uniform_suit_orbit(&self) -> bool {
+        false
+    }
     fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32;
     /// True when public_state_bucket is the collision-free exact board key.
     fn public_board_bucket_is_exact(&self) -> bool {
@@ -810,6 +816,10 @@ impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
             }
         }
         Some(preimages)
+    }
+
+    fn private_hand_board_preimages_are_uniform_suit_orbit(&self) -> bool {
+        true
     }
 
     fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
