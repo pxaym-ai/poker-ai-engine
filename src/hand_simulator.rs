@@ -331,8 +331,8 @@ mod tests {
         let result = hand.result().unwrap();
         assert_eq!(result.reason, HandEndReason::Showdown);
         assert_eq!(result.board.len(), 5);
-        assert!((result.uncalled_refunds_bb[2] - 0.5).abs() < 1e-9);
-        assert!((result.uncalled_refunds_bb.iter().sum::<f64>() - 0.5).abs() < 1e-9);
+        assert!((result.settlement.uncalled_refunds_bb[2] - 0.5).abs() < 1e-9);
+        assert!((result.settlement.uncalled_refunds_bb.iter().sum::<f64>() - 0.5).abs() < 1e-9);
         assert!((result.settlement.total_pot_bb - 60.0).abs() < 1e-9);
         let accounted = result.final_stacks_bb.iter().sum::<f64>() + result.settlement.rake_bb;
         assert!((accounted - 75.0).abs() < 1e-7);
