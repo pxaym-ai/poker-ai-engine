@@ -2873,6 +2873,15 @@ mod tests {
             solver.average_policy_for_observation(&observation, state.betting()).unwrap(),
             None,
         );
+        let (_, mismatched_button_state) =
+            NlheMccfrGame::new(config, 1, &[], AllHandsSameBucket).unwrap();
+        assert_eq!(
+            solver.game().decision_view_for_observation(
+                &observation,
+                mismatched_button_state.betting(),
+            ),
+            Err(CfrTraversalError::InvalidGameState),
+        );
     }
 
     #[test]
