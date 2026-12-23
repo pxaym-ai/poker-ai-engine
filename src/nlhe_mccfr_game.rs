@@ -2482,6 +2482,8 @@ mod tests {
     fn preflop_all_in_runs_out_board_without_creating_betting_rounds() {
         let mut config = NlheConfig::six_max_default();
         config.player_count = 2;
+        // Keep this zero-sum traversal test independent of cash-game rake.
+        config.rake_fraction = 0.0;
         config.starting_stack_bb = 1.2;
         config.ante_bb = 0.6;
         let (game, mut state) =
@@ -2530,6 +2532,8 @@ mod tests {
     fn lazy_mccfr_traversal_reaches_real_all_in_showdown_and_accumulates_average_strategy() {
         let mut config = NlheConfig::six_max_default();
         config.player_count = 2;
+        // Keep this zero-sum traversal test independent of cash-game rake.
+        config.rake_fraction = 0.0;
         // Antes consume each player's remaining stack after the blinds are
         // posted. The small blind can only fold or call; calling puts both
         // players all-in, so the traversal must run the board out to showdown.
@@ -2580,6 +2584,8 @@ mod tests {
     fn lazy_mccfr_accumulates_root_average_strategy_on_flop_turn_and_river() {
         let mut config = NlheConfig::six_max_default();
         config.player_count = 2;
+        // Keep this zero-sum traversal test independent of cash-game rake.
+        config.rake_fraction = 0.0;
         let (game, mut state) =
             NlheMccfrGame::new(config, 0, &[], AllHandsSameBucket).unwrap();
 
