@@ -1,6 +1,6 @@
 use crate::nlhe::{NlheConfig, NlheConfigError, PublicPlayerState};
 
-const epsilon: f64 = 1e-9; // Test-only comparison tolerance.
+const EPSILON: f64 = 1e-9; // Test-only comparison tolerance.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandSetupError {
