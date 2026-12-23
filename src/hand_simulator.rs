@@ -140,9 +140,9 @@ impl HandSimulator {
 
     fn next_postflop_actor(&self) -> Option<usize> {
         let count = self.players.len();
-        // Heads-up: the button is also the small blind and acts first postflop.
-        // Three or more players: action starts immediately left of the button.
-        let start = if count == 2 { self.button } else { (self.button + 1) % count };
+        // Postflop action starts with the first live player left of the button
+        // in both heads-up and multiway hands. In heads-up, this is the big blind.
+        let start = (self.button + 1) % count;
         (0..count).map(|offset| (start + offset) % count)
             .find(|&i| !self.players[i].folded && !self.players[i].all_in)
     }
@@ -182,7 +182,7 @@ impl HandSimulator {
             .map(|(player, utility)| player.stack_bb + utility + player.total_committed_bb)
             .collect();
         self.completed = Some(CompletedHand {
-            reason, settlement, final_stacks_bb, board: self.deal.board.to_vec(),
+            reason, settlement, final_stacks_bb, board: self.deal.board[..self.board_count].to_vec(),
         });
         self.round = None;
     }
@@ -233,6 +233,35 @@ mod tests {
         assert_eq!(result.reason, HandEndReason::Showdown);
         assert_eq!(result.board.len(), 5);
         assert!((result.final_stacks_bb.iter().sum::<f64>() + result.settlement.rake_bb - 600.0).abs() < 1e-7);
+    }
+
+    #[test]
+    fn heads_up_big_blind_acts_first_postflop() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.rake_fraction = 0.0;
+        let mut hand = HandSimulator::new(config, 0, 1234).unwrap();
+
+        assert_eq!(hand.current_actor(), Some(0)); // button / small blind preflop
+        hand.apply_action(0, PlayerAction::Call).unwrap();
+        assert_eq!(hand.current_actor(), Some(1)); // big blind option
+        hand.apply_action(1, PlayerAction::Check).unwrap();
+
+        assert_eq!(hand.street(), Street::Flop);
+        assert_eq!(hand.board().len(), 3);
+        assert_eq!(hand.current_actor(), Some(1)); // big blind acts first postflop
+    }
+
+    #[test]
+    fn fold_ended_hand_exposes_only_dealt_board_cards() {
+        let mut config = NlheConfig::six_max_default();
+        config.rake_fraction = 0.0;
+        let mut hand = HandSimulator::new(config, 0, 55).unwrap();
+        while !hand.is_complete() {
+            let actor = hand.current_actor().unwrap();
+            hand.apply_action(actor, PlayerAction::Fold).unwrap();
+        }
+        assert_eq!(hand.result().unwrap().board.len(), 0);
     }
 
     #[test]
