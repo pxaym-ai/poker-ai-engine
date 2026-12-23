@@ -365,10 +365,10 @@ mod tests {
         let result = hand.result().expect("fold sequence must finish the hand");
         assert_eq!(result.reason, HandEndReason::EveryoneFolded);
         // Button's unmatched 10 BB raise is returned. Contestable pot:
-        // 1 BB from each preflop player + 10 BB from the SB's flop bet.
+        // 1 BB from each preflop player + 10 BB matched on the flop.
         assert!((result.settlement.uncalled_refunds_bb[0] - 10.0).abs() < 1e-9);
-        assert!((result.settlement.total_pot_bb - 13.0).abs() < 1e-9);
-        assert!((result.settlement.rake_bb - 0.39).abs() < 1e-9);
+        assert!((result.settlement.total_pot_bb - 23.0).abs() < 1e-9);
+        assert!((result.settlement.rake_bb - 0.69).abs() < 1e-9);
         let accounted = result.final_stacks_bb.iter().sum::<f64>() + result.settlement.rake_bb;
         assert!((accounted - initial_total).abs() < 1e-7);
     }
