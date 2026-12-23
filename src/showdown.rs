@@ -239,8 +239,23 @@ pub fn settle_fold(
     rake_cap_bb: Option<f64>,
     flop_dealt: bool,
 ) -> Result<ShowdownResult, ShowdownError> {
+    settle_fold_with_rules(players, rake_fraction, rake_cap_bb, flop_dealt, 1e-12)
+}
+
+/// Fold-ending settlement using the table's minimum transferable chip.
+/// Rake is rounded down to a whole chip unit, matching showdown settlement.
+pub fn settle_fold_with_rules(
+    players: &[PublicPlayerState],
+    rake_fraction: f64,
+    rake_cap_bb: Option<f64>,
+    flop_dealt: bool,
+    chip_unit_bb: f64,
+) -> Result<ShowdownResult, ShowdownError> {
     if !(2..=9).contains(&players.len()) {
         return Err(ShowdownError::InvalidPlayerCount);
+    }
+    if !chip_unit_bb.is_finite() || chip_unit_bb <= 0.0 {
+        return Err(ShowdownError::InvalidChipUnit);
     }
     if !rake_fraction.is_finite()
         || !(0.0..=1.0).contains(&rake_fraction)
@@ -258,6 +273,12 @@ pub fn settle_fold(
     for player in players {
         if !player.total_committed_bb.is_finite() || player.total_committed_bb < 0.0 {
             return Err(ShowdownError::InvalidContribution);
+        }
+        let units = player.total_committed_bb / chip_unit_bb;
+        if !units.is_finite() || units > u64::MAX as f64
+            || (units - units.round()).abs() > 1e-7_f64.max(units.abs() * 1e-10)
+        {
+            return Err(ShowdownError::ContributionNotAligned);
         }
     }
 
@@ -291,7 +312,12 @@ pub fn settle_fold(
     } else {
         0.0
     };
-    let rake_bb = rake_cap_bb.map_or(requested_rake, |cap| requested_rake.min(cap));
+    let capped_rake = rake_cap_bb.map_or(requested_rake, |cap| requested_rake.min(cap));
+    let rake_units = (capped_rake / chip_unit_bb).floor();
+    if !rake_units.is_finite() || rake_units < 0.0 || rake_units > u64::MAX as f64 {
+        return Err(ShowdownError::InvalidRake);
+    }
+    let rake_bb = rake_units as u64 as f64 * chip_unit_bb;
 
     let mut payouts = refunds.clone();
     payouts[active[0]] += total_pot_bb - rake_bb;
