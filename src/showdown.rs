@@ -1,7 +1,7 @@
 use crate::card::Card;
 use crate::evaluator::{evaluate, EvalError, HandValue};
 use crate::nlhe::PublicPlayerState;
-use crate::side_pot::{calculate_side_pots, calculate_side_pots_with_chip_unit, SidePotError};
+use crate::side_pot::{calculate_side_pots_with_chip_unit, SidePotError};
 use std::collections::HashSet;
 
 const EPSILON: f64 = 1e-9;
