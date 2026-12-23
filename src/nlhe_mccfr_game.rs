@@ -5144,4 +5144,101 @@ mod tests {
         );
     }
 
+
+    /// Controlled diagnostic comparing the existing suit-isomorphic abstraction
+    /// with the experimental rank/suit abstraction under identical HU training
+    /// budgets and seeds. Counts are accumulated information sets, not
+    /// evaluation-state coverage, exploitability, or strategy quality.
+    #[test]
+    #[ignore]
+    fn benchmark_heads_up_rank_suit_abstraction_against_suit_isomorphic() {
+        use std::time::Instant;
+
+        const ITERATIONS: usize = 50;
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.starting_stack_bb = 100.0;
+        config.ante_bb = 0.0;
+        config.rake_fraction = 0.03;
+        config.rake_cap_bb = None;
+
+        let mut baseline = NlheHeadsUpSolver::new(
+            config.clone(),
+            0,
+            &[],
+            crate::nlhe_mccfr::HeadsUpSuitIsomorphicAbstraction::new(ExactHeadsUpBuckets),
+            0xB3_4C_4D,
+        ).unwrap();
+        let baseline_started = Instant::now();
+        let mut baseline_visited = 0_u64;
+        let mut baseline_accumulated = 0_u64;
+        let mut baseline_skipped = 0_u64;
+        for _ in 0..ITERATIONS {
+            let stats = baseline.step().unwrap();
+            baseline_visited += stats.visited_states;
+            baseline_accumulated += stats.average_strategy_accumulated_information_sets;
+            baseline_skipped += stats.average_strategy_skipped_information_sets;
+        }
+        let baseline_elapsed = baseline_started.elapsed();
+        let baseline_average =
+            baseline.store().accumulated_average_strategy_snapshot().unwrap();
+
+        let mut experimental = NlheHeadsUpSolver::new(
+            config,
+            0,
+            &[],
+            crate::nlhe_mccfr::HeadsUpPostflopRankSuitAbstraction::new(ExactHeadsUpBuckets),
+            0xB3_4C_4D,
+        ).unwrap();
+        let experimental_started = Instant::now();
+        let mut experimental_visited = 0_u64;
+        let mut experimental_accumulated = 0_u64;
+        let mut experimental_skipped = 0_u64;
+        for _ in 0..ITERATIONS {
+            let stats = experimental.step().unwrap();
+            experimental_visited += stats.visited_states;
+            experimental_accumulated += stats.average_strategy_accumulated_information_sets;
+            experimental_skipped += stats.average_strategy_skipped_information_sets;
+        }
+        let experimental_elapsed = experimental_started.elapsed();
+        let experimental_average =
+            experimental.store().accumulated_average_strategy_snapshot().unwrap();
+
+        let street_counts = |average: &std::collections::HashMap<
+            crate::information_set::InformationSetKey, Vec<f64>
+        >| {
+            [
+                Street::Preflop,
+                Street::Flop,
+                Street::Turn,
+                Street::River,
+            ].map(|street| average.keys().filter(|key| key.street == street).count())
+        };
+        let baseline_streets = street_counts(&baseline_average);
+        let experimental_streets = street_counts(&experimental_average);
+
+        for average in [&baseline_average, &experimental_average] {
+            assert!(average.values().all(|strategy| {
+                !strategy.is_empty()
+                    && strategy.iter().all(|probability|
+                        probability.is_finite() && *probability >= 0.0)
+                    && (strategy.iter().sum::<f64>() - 1.0).abs() < 1e-8
+            }));
+        }
+
+        println!(
+            "HU 100BB abstraction comparison: iterations={ITERATIONS}, seed=0xB3_4C_4D; baseline_elapsed_s={:.3}, visited={}, accumulated={}, skipped={}, information_sets_by_street={:?}; rank_suit_elapsed_s={:.3}, visited={}, accumulated={}, skipped={}, information_sets_by_street={:?}",
+            baseline_elapsed.as_secs_f64(),
+            baseline_visited,
+            baseline_accumulated,
+            baseline_skipped,
+            baseline_streets,
+            experimental_elapsed.as_secs_f64(),
+            experimental_visited,
+            experimental_accumulated,
+            experimental_skipped,
+            experimental_streets,
+        );
+    }
+
 }
