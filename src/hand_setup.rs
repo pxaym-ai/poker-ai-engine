@@ -1,6 +1,6 @@
 use crate::nlhe::{NlheConfig, NlheConfigError, PublicPlayerState};
 
-const EPSILON: f64 = 1e-9; // Test-only comparison tolerance.
+const epsilon: f64 = 1e-9; // Test-only comparison tolerance.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandSetupError {
@@ -114,7 +114,7 @@ pub fn initialize_hand_with_stacks(
         player.committed_this_street_bb += paid;
         player.total_committed_bb += paid;
         pot_bb += paid;
-        player.all_in = player.stack_bb <= EPSILON;
+        player.all_in = player.stack_bb <= epsilon;
     }
 
     let current_bet_bb = players[small_blind]
