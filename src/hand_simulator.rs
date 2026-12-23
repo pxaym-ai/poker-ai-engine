@@ -518,6 +518,48 @@ mod tests {
     }
 
     #[test]
+    fn multi_street_bets_reset_street_commitments_and_preserve_hand_totals() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.starting_stack_bb = 20.0;
+        config.rake_fraction = 0.0;
+        let mut hand = HandSimulator::new(config, 0, 0x57EE7).unwrap();
+
+        // Preflop: button completes and big blind checks.
+        hand.apply_action(0, PlayerAction::Call).unwrap();
+        hand.apply_action(1, PlayerAction::Check).unwrap();
+        assert_eq!(hand.street(), Street::Flop);
+        assert!(hand.players().iter().all(|p| (p.committed_this_street_bb).abs() < 1e-9));
+        assert!(hand.players().iter().all(|p| (p.total_committed_bb - 1.0).abs() < 1e-9));
+
+        // Flop checks through; no street contribution may leak into the turn.
+        hand.apply_action(1, PlayerAction::Check).unwrap();
+        hand.apply_action(0, PlayerAction::Check).unwrap();
+        assert_eq!(hand.street(), Street::Turn);
+        assert!(hand.players().iter().all(|p| p.committed_this_street_bb.abs() < 1e-9));
+
+        // Turn: big blind opens for the minimum; button calls.
+        let bet = hand.legal_actions().unwrap().into_iter()
+            .find_map(|action| match action { PlayerAction::BetTo(amount) => Some(amount), _ => None })
+            .expect("turn must offer a legal opening bet");
+        hand.apply_action(1, PlayerAction::BetTo(bet)).unwrap();
+        hand.apply_action(0, PlayerAction::Call).unwrap();
+        assert_eq!(hand.street(), Street::River);
+        assert!((hand.players()[0].total_committed_bb - (1.0 + bet)).abs() < 1e-9);
+        assert!((hand.players()[1].total_committed_bb - (1.0 + bet)).abs() < 1e-9);
+        assert!(hand.players().iter().all(|p| p.committed_this_street_bb.abs() < 1e-9));
+
+        // River checks through to showdown.
+        hand.apply_action(1, PlayerAction::Check).unwrap();
+        hand.apply_action(0, PlayerAction::Check).unwrap();
+        let result = hand.result().expect("river checkdown must settle");
+        assert_eq!(result.reason, HandEndReason::Showdown);
+        assert_eq!(result.board.len(), 5);
+        assert!((result.settlement.total_pot_bb - (2.0 + 2.0 * bet)).abs() < 1e-9);
+        assert!((result.final_stacks_bb.iter().sum::<f64>() - 40.0).abs() < 1e-7);
+    }
+
+    #[test]
     fn seeded_random_legal_hands_preserve_cards_and_chip_accounting() {
         for seed in 1_u64..=256 {
             let mut config = NlheConfig::six_max_default();
