@@ -21,6 +21,8 @@ mod nlhe;
 mod nlhe_mccfr;
 mod nlhe_mccfr_game;
 mod hu_board_texture;
+#[cfg(test)]
+mod hu_board_texture_audit;
 mod betting_round;
 mod hand_setup;
 mod side_pot;
