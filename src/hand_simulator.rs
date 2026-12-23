@@ -1,7 +1,7 @@
 use crate::betting_round::{BettingRoundError, BettingRoundState, PlayerAction};
 use crate::hand_setup::{initialize_hand_with_stacks, HandSetupError};
 use crate::nlhe::{deal_holdem, DealError, HoldemDeal, NlheConfig, PublicPlayerState};
-use crate::showdown::{settle_fold, settle_showdown, ShowdownError, ShowdownResult};
+use crate::showdown::{settle_fold, settle_showdown_with_rules, ShowdownError, ShowdownResult};
 use crate::street::Street;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -210,9 +210,10 @@ impl HandSimulator {
     }
 
     fn settle_at_showdown(&mut self) -> Result<(), HandSimulatorError> {
-        let result = settle_showdown(
+        let result = settle_showdown_with_rules(
             &self.players, &self.deal.hole_cards, &self.deal.board,
             self.config.rake_fraction, self.config.rake_cap_bb,
+            self.button, self.config.chip_unit_bb,
         )?;
         self.finish(HandEndReason::Showdown, result);
         Ok(())
