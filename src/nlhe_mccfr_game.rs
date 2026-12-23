@@ -885,7 +885,9 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
         // The complete history is resolved once, then replayed for each
         // possible opponent hand. Only opponent actions are probabilistic:
         // traverser actions are fully expanded by external sampling MCCFR.
-        if self.abstraction.private_hand_bucket_is_exact_combo_index()
+        if self.abstraction.private_hand_combos_for_bucket(
+                information_set.private_hand_bucket,
+            ).is_some()
             && self.abstraction.preflop_private_hand_bucket_is_order_invariant()
             && information_set.player as usize == traverser
             && information_set.street == Street::Preflop
@@ -894,15 +896,13 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             && root.betting_history.is_empty()
             && root.deal.is_initial()
         {
-            let Some(traverser_hand) =
-                exact_private_hand_from_bucket(information_set.private_hand_bucket)
-            else {
+            let Some(traverser_hands) = self.abstraction.private_hand_combos_for_bucket(
+                information_set.private_hand_bucket,
+            ) else {
                 return Ok(None);
             };
             let available = root.deal.available_cards();
-            if available.len() < 4
-                || traverser_hand.iter().any(|card| !available.contains(card))
-            {
+            if available.len() < 4 {
                 return Ok(None);
             }
 
@@ -924,14 +924,23 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                     min_raise_increment_bb: root.betting.min_raise_increment_bb(),
                     betting_history: Vec::new(),
                 };
-                let root_observation = NlhePlayerObservation::new(
-                    traverser, traverser_hand, root_public,
-                ).map_err(|_| CfrTraversalError::InvalidGameState)?;
-                let root_view =
-                    self.observation_decision_view(&root_observation, &root.betting)?;
-                if root_view.information_set == information_set {
+                let mut matching_hands = 0_usize;
+                for traverser_hand in &traverser_hands {
+                    if traverser_hand.iter().any(|card| !available.contains(card)) {
+                        continue;
+                    }
+                    let root_observation = NlhePlayerObservation::new(
+                        traverser, *traverser_hand, root_public.clone(),
+                    ).map_err(|_| CfrTraversalError::InvalidGameState)?;
+                    let root_view =
+                        self.observation_decision_view(&root_observation, &root.betting)?;
+                    if root_view.information_set == information_set {
+                        matching_hands += 1;
+                    }
+                }
+                if matching_hands > 0 {
                     let total_pairs = available.len() * (available.len() - 1) / 2;
-                    return Ok(Some(1.0 / total_pairs as f64));
+                    return Ok(Some(matching_hands as f64 / total_pairs as f64));
                 }
             }
 
@@ -943,7 +952,11 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             let unordered_assignment_probability = 4.0 / ordered_deal_count as f64;
             let mut inclusion_probability = 0.0_f64;
 
-            for first in 0..available.len() {
+            for traverser_hand in traverser_hands {
+                if traverser_hand.iter().any(|card| !available.contains(card)) {
+                    continue;
+                }
+                for first in 0..available.len() {
                 for second in (first + 1)..available.len() {
                     let opponent_hand = [available[first], available[second]];
                     if traverser_hand.iter().any(|card| opponent_hand.contains(card)) {
@@ -1060,6 +1073,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
 
                     inclusion_probability +=
                         unordered_assignment_probability * path_probability;
+                }
                 }
             }
 
