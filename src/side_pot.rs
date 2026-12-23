@@ -111,7 +111,7 @@ pub fn calculate_side_pots_with_chip_unit(
         }
         let units = player.total_committed_bb / chip_unit_bb;
         if !units.is_finite()
-            || units > u64::MAX as f64
+            || units >= u64::MAX as f64
             || (units - units.round()).abs() > 1e-7_f64.max(units.abs() * 1e-10)
         {
             return Err(SidePotError::InvalidContribution);
@@ -256,6 +256,15 @@ mod tests {
         assert_eq!(pots.len(), 1);
         assert!((pots[0].amount_bb - 0.6).abs() < 1e-12);
         assert_eq!(pots[0].eligible_players, vec![0, 1]);
+    }
+
+    #[test]
+    fn rejects_chip_unit_counts_at_the_u64_exclusive_limit() {
+        let players = [player(u64::MAX as f64, false), player(0.0, false)];
+        assert_eq!(
+            calculate_side_pots_with_chip_unit(&players, 1.0),
+            Err(SidePotError::InvalidContribution)
+        );
     }
 
     #[test]
