@@ -740,6 +740,9 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
         }
 
         if !self.abstraction.private_hand_bucket_is_exact_combo_index()
+            && self.abstraction.private_hand_combos_for_bucket(
+                information_set.private_hand_bucket,
+            ).is_some()
             && self.abstraction.preflop_heads_up_second_actor_information_set_is_unique()
             && self.abstraction.preflop_private_hand_bucket_is_order_invariant()
             && information_set.player as usize == traverser
@@ -750,6 +753,11 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             && root.betting_history.is_empty()
             && root.deal.is_initial()
         {
+            let Some(traverser_hands) = self.abstraction.private_hand_combos_for_bucket(
+                information_set.private_hand_bucket,
+            ) else {
+                return Ok(None);
+            };
             let opponent = root.betting.current_player().unwrap();
             let available = root.deal.available_cards();
             if available.len() < 4 {
@@ -768,46 +776,38 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                 betting_history: Vec::new(),
             };
 
-            if self.abstraction.private_hand_bucket_is_exact_combo_index() {
-                let Some(traverser_hand) =
-                    exact_private_hand_from_bucket(information_set.private_hand_bucket)
-                else {
-                    return Ok(None);
-                };
-                if traverser_hand.iter().any(|card| !available.contains(card)) {
-                    return Ok(None);
-                }
+            // Each unordered opponent/traverser hand assignment has the same
+            // probability. Restrict the traverser enumeration to the exact
+            // preimage of its 169-class key instead of scanning all 1,326 hands.
+            let pair_count = available.len() * (available.len() - 1) / 2;
+            let remaining_pair_count =
+                (available.len() - 2) * (available.len() - 3) / 2;
+            let assignment_probability =
+                1.0 / (pair_count * remaining_pair_count) as f64;
+            let mut inclusion_probability = 0.0_f64;
 
-                let pair_count = available.len() * (available.len() - 1) / 2;
-                let remaining_pair_count = (available.len() - 2) * (available.len() - 3) / 2;
-                let assignment_probability =
-                    1.0 / (pair_count * remaining_pair_count) as f64;
-                let mut inclusion_probability = 0.0_f64;
+            for opponent_first in 0..available.len() {
+                for opponent_second in (opponent_first + 1)..available.len() {
+                    let opponent_hand = [
+                        available[opponent_first],
+                        available[opponent_second],
+                    ];
+                    let opponent_observation = NlhePlayerObservation::new(
+                        opponent, opponent_hand, opponent_public.clone(),
+                    ).map_err(|_| CfrTraversalError::InvalidGameState)?;
+                    let opponent_view =
+                        self.observation_decision_view(&opponent_observation, &root.betting)?;
+                    let opponent_strategy = store.current_strategy_or_uniform(
+                        opponent_view.information_set,
+                        opponent_view.action_count(),
+                    ).map_err(CfrTraversalError::InformationSet)?;
 
-                // With an exact combo key, the traverser's hand is known from
-                // the target bucket. Enumerate only disjoint opponent hands,
-                // rather than all opponent/traverser hand-pair assignments.
-                for opponent_first in 0..available.len() {
-                    for opponent_second in (opponent_first + 1)..available.len() {
-                        let opponent_hand = [
-                            available[opponent_first],
-                            available[opponent_second],
-                        ];
-                        if traverser_hand.iter().any(|card| opponent_hand.contains(card)) {
+                    for traverser_hand in &traverser_hands {
+                        if traverser_hand.iter().any(|card| !available.contains(card))
+                            || traverser_hand.iter().any(|card| opponent_hand.contains(card))
+                        {
                             continue;
                         }
-                        let opponent_observation = NlhePlayerObservation::new(
-                            opponent,
-                            opponent_hand,
-                            opponent_public.clone(),
-                        ).map_err(|_| CfrTraversalError::InvalidGameState)?;
-                        let opponent_view =
-                            self.observation_decision_view(&opponent_observation, &root.betting)?;
-                        let opponent_strategy = store.current_strategy_or_uniform(
-                            opponent_view.information_set,
-                            opponent_view.action_count(),
-                        ).map_err(CfrTraversalError::InformationSet)?;
-
                         for (action_index, action_probability) in
                             opponent_strategy.iter().copied().enumerate()
                         {
@@ -822,6 +822,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                             if betting.current_player() != Some(traverser) {
                                 continue;
                             }
+
                             let action_kind = match selected {
                                 PlayerAction::Fold => BettingActionKind::Fold,
                                 PlayerAction::Check => BettingActionKind::Check,
@@ -848,7 +849,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                                 betting_history: history,
                             };
                             let observation = NlhePlayerObservation::new(
-                                traverser, traverser_hand, public,
+                                traverser, *traverser_hand, public,
                             ).map_err(|_| CfrTraversalError::InvalidGameState)?;
                             let target_view =
                                 self.observation_decision_view(&observation, &betting)?;
@@ -859,107 +860,13 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                         }
                     }
                 }
-
-                if inclusion_probability <= 0.0 {
-                    return Ok(None);
-                }
-                return Ok(Some(inclusion_probability));
-            }
-
-            let pair_count = available.len() * (available.len() - 1) / 2;
-            let remaining_pair_count = (available.len() - 2) * (available.len() - 3) / 2;
-            let total_assignments = pair_count * remaining_pair_count;
-            let assignment_probability = 1.0 / total_assignments as f64;
-            let mut inclusion_probability = 0.0_f64;
-
-            for opponent_first in 0..available.len() {
-                for opponent_second in (opponent_first + 1)..available.len() {
-                    let opponent_observation = NlhePlayerObservation::new(
-                        opponent,
-                        [available[opponent_first], available[opponent_second]],
-                        opponent_public.clone(),
-                    ).map_err(|_| CfrTraversalError::InvalidGameState)?;
-                    let opponent_view = self.observation_decision_view(&opponent_observation, &root.betting)?;
-                    let opponent_strategy = store.current_strategy_or_uniform(
-                        opponent_view.information_set,
-                        opponent_view.action_count(),
-                    ).map_err(CfrTraversalError::InformationSet)?;
-
-                    for traverser_first in 0..available.len() {
-                        if traverser_first == opponent_first || traverser_first == opponent_second {
-                            continue;
-                        }
-                        for traverser_second in (traverser_first + 1)..available.len() {
-                            if traverser_second == opponent_first || traverser_second == opponent_second {
-                                continue;
-                            }
-
-                            let traverser_hand = [
-                                available[traverser_first],
-                                available[traverser_second],
-                            ];
-
-                            for (action_index, action_probability) in
-                                opponent_strategy.iter().copied().enumerate()
-                            {
-                                if action_probability <= 0.0 {
-                                    continue;
-                                }
-                                let selected = opponent_view.action(action_index)
-                                    .ok_or(CfrTraversalError::InvalidGameTransition)?;
-                                let mut betting = root.betting.clone();
-                                opponent_view.apply_index(&mut betting, action_index)
-                                    .map_err(|_| CfrTraversalError::InvalidGameTransition)?;
-                                if betting.current_player() != Some(traverser) {
-                                    continue;
-                                }
-
-                                let action_kind = match selected {
-                                    PlayerAction::Fold => BettingActionKind::Fold,
-                                    PlayerAction::Check => BettingActionKind::Check,
-                                    PlayerAction::Call => BettingActionKind::Call,
-                                    PlayerAction::BetTo(_) => BettingActionKind::Bet,
-                                    PlayerAction::RaiseTo(_) => BettingActionKind::Raise,
-                                    PlayerAction::AllIn => BettingActionKind::AllIn,
-                                };
-                                let mut history = root.betting_history.clone();
-                                history.push(BettingEvent {
-                                    player: opponent as u8,
-                                    action: action_kind,
-                                    amount_to_bb: betting.players()[opponent].committed_this_street_bb,
-                                });
-                                let public = PublicGameState {
-                                    street: Street::Preflop,
-                                    board: Vec::new(),
-                                    players: betting.players().to_vec(),
-                                    button: betting.button(),
-                                    current_player: traverser,
-                                    pot_bb: betting.pot_bb(),
-                                    current_bet_bb: betting.current_bet_bb(),
-                                    min_raise_increment_bb: betting.min_raise_increment_bb(),
-                                    betting_history: history,
-                                };
-                                let observation = NlhePlayerObservation::new(
-                                    traverser,
-                                    traverser_hand,
-                                    public,
-                                ).map_err(|_| CfrTraversalError::InvalidGameState)?;
-                                let target_view = self.observation_decision_view(&observation, &betting)?;
-                                if target_view.information_set == information_set {
-                                    inclusion_probability += assignment_probability
-                                        * action_probability;
-                                }
-                            }
-                        }
-                    }
-                }
             }
 
             if inclusion_probability > 0.0 {
                 return Ok(Some(inclusion_probability));
             }
-            // Later preflop decisions may require multiple sampled opponent
-            // actions; the complete traversal estimator below handles those.
+            // Other histories may require multiple sampled opponent actions;
+            // the general exact traversal estimator below handles those.
         }
 
         // Exact preflop inclusion for every exact-combo information set.
