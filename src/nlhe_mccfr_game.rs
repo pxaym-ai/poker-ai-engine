@@ -454,14 +454,24 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                         && board.iter().all(|card| !hand.contains(card))
                 })
                 .collect();
-            let preimage_multiplicity =
-                if self.abstraction.private_hand_board_preimages_are_uniform_suit_orbit() {
-                    preimages.len() as f64
-                } else {
-                    1.0
-                };
+            let available_is_suit_invariant = available.iter().all(|card| {
+                let rank_id = card.id() / 4;
+                (0..4_u8).all(|suit_id|
+                    available.iter().any(|candidate|
+                        candidate.id() == rank_id * 4 + suit_id
+                    )
+                )
+            });
+            let use_uniform_suit_orbit =
+                self.abstraction.private_hand_board_preimages_are_uniform_suit_orbit()
+                    && available_is_suit_invariant;
+            let preimage_multiplicity = if use_uniform_suit_orbit {
+                preimages.len() as f64
+            } else {
+                1.0
+            };
             let preimages_to_visit: Vec<([Card; 2], Vec<Card>)> =
-                if self.abstraction.private_hand_board_preimages_are_uniform_suit_orbit() {
+                if use_uniform_suit_orbit {
                     preimages.into_iter().take(1).collect()
                 } else {
                     preimages
