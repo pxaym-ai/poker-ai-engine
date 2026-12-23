@@ -1,6 +1,6 @@
 use crate::nlhe::PublicPlayerState;
 
-const EPSILON: f64 = 1e-9; // Test-only comparison tolerance; runtime uses chip-unit-scaled tolerance.
+const epsilon: f64 = 1e-9; // Test-only comparison tolerance; runtime uses chip-unit-scaled tolerance.
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PlayerAction {
@@ -202,7 +202,7 @@ impl BettingRoundState {
                 }
                 // Include an all-in only when it is a distinct size. A short
                 // all-in raise is legal but does not reopen raising for others.
-                if max_to > self.current_bet_bb + EPSILON
+                if max_to > self.current_bet_bb + epsilon
                     && ((max_to + epsilon < minimum_raise_to)
                         || (max_to > minimum_raise_to + epsilon))
                 {
@@ -212,7 +212,7 @@ impl BettingRoundState {
         } else {
             actions.push(PlayerAction::Check);
             if can_make_a_wager && self.raise_rights[actor]
-                && max_to > self.current_bet_bb + EPSILON {
+                && max_to > self.current_bet_bb + epsilon {
                 if self.current_bet_bb > epsilon {
                     // A player who has matched a live bet (notably the big
                     // blind preflop) may check or raise; this is not a new bet.
@@ -221,9 +221,9 @@ impl BettingRoundState {
                     if max_to >= minimum_raise_to {
                         actions.push(PlayerAction::RaiseTo(minimum_raise_to));
                     }
-                    if max_to > self.current_bet_bb + EPSILON
-                        && ((max_to + EPSILON < minimum_raise_to)
-                            || (max_to > minimum_raise_to + EPSILON))
+                    if max_to > self.current_bet_bb + epsilon
+                        && ((max_to + epsilon < minimum_raise_to)
+                            || (max_to > minimum_raise_to + epsilon))
                     {
                         actions.push(PlayerAction::AllIn);
                     }
@@ -281,8 +281,8 @@ impl BettingRoundState {
                     && self.current_bet_bb > epsilon
                     && self.raise_rights[actor]
                     && target + epsilon >= self.current_bet_bb + self.min_raise_increment_bb
-                    && target > self.current_bet_bb + EPSILON
-                    && target <= max_to + EPSILON
+                    && target > self.current_bet_bb + epsilon
+                    && target <= max_to + epsilon
             }
             _ => legal.iter().any(|candidate| same_action(*candidate, action, epsilon)),
         };
@@ -311,14 +311,14 @@ impl BettingRoundState {
                 if amount <= epsilon || amount > player.stack_bb + epsilon {
                     return Err(BettingRoundError::IllegalAction);
                 }
-                let committed = commit(player, amount);
+                let committed = commit(player, amount, self.chip_unit_bb);
                 self.pot_bb += committed;
                 self.current_bet_bb = target;
             }
             PlayerAction::AllIn => {
                 let amount = player.stack_bb;
                 let target = player.committed_this_street_bb + amount;
-                let committed = commit(player, amount);
+                let committed = commit(player, amount, self.chip_unit_bb);
                 self.pot_bb += committed;
                 if target > self.current_bet_bb + epsilon {
                     self.current_bet_bb = target;
