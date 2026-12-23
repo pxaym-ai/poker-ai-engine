@@ -474,6 +474,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                 * (available.len() - 3);
             let unordered_assignment_probability = 4.0 / ordered_deal_count as f64;
             let mut inclusion_probability = 0.0_f64;
+            let mut matching_assignments = 0_usize;
 
             // A bucket may represent multiple concrete hole-card combos.
             // Sum the disjoint deal events for every combo in its exact preimage.
@@ -623,6 +624,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
 
                     inclusion_probability += unordered_assignment_probability
                         * board_probability * path_probability;
+                    matching_assignments += 1;
                 }
                 }
             }
@@ -733,6 +735,13 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                 }
             }
 
+            if available.len() == 8 && information_set.street == Street::Flop {
+                eprintln!(
+                    "DEBUG HU flop inclusion: hands={}, matching_assignments={}, assignment={:.12e}, board={:.12e}, inclusion={:.12e}",
+                    traverser_hands.len(), matching_assignments,
+                    unordered_assignment_probability, board_probability, inclusion_probability,
+                );
+            }
             if inclusion_probability <= 0.0 {
                 return Ok(None);
             }
