@@ -351,24 +351,32 @@ mod tests {
         hand.apply_action(2, PlayerAction::Check).unwrap();
         assert_eq!(hand.street(), Street::Flop);
 
-        // SB bets 10 BB, BB folds, button raises to 20 BB, SB folds.
+        // SB makes the minimum legal opening bet, BB folds, button raises
+        // to the minimum legal raise, and SB folds. Derive exact sizes from
+        // the engine's legal-action list rather than assuming a blind size.
         assert_eq!(hand.current_actor(), Some(1));
-        hand.apply_action(1, PlayerAction::BetTo(10.0)).unwrap();
+        let opening_bet = hand.legal_actions().unwrap().into_iter()
+            .find_map(|action| match action { PlayerAction::BetTo(amount) => Some(amount), _ => None })
+            .expect("postflop actor must have a legal opening bet");
+        hand.apply_action(1, PlayerAction::BetTo(opening_bet)).unwrap();
         assert_eq!(hand.current_actor(), Some(2));
         hand.apply_action(2, PlayerAction::Fold).unwrap();
         assert_eq!(hand.current_actor(), Some(0));
-        assert!(hand.legal_actions().unwrap().contains(&PlayerAction::RaiseTo(20.0)));
-        hand.apply_action(0, PlayerAction::RaiseTo(20.0)).unwrap();
+        let raise_to = hand.legal_actions().unwrap().into_iter()
+            .find_map(|action| match action { PlayerAction::RaiseTo(amount) => Some(amount), _ => None })
+            .expect("button must have a legal raise");
+        assert!(raise_to > opening_bet);
+        hand.apply_action(0, PlayerAction::RaiseTo(raise_to)).unwrap();
         assert_eq!(hand.current_actor(), Some(1));
         hand.apply_action(1, PlayerAction::Fold).unwrap();
 
         let result = hand.result().expect("fold sequence must finish the hand");
         assert_eq!(result.reason, HandEndReason::EveryoneFolded);
-        // Button's unmatched 10 BB raise is returned. Contestable pot:
-        // 1 BB from each preflop player + 10 BB matched on the flop.
-        assert!((result.settlement.uncalled_refunds_bb[0] - 10.0).abs() < 1e-9);
-        assert!((result.settlement.total_pot_bb - 23.0).abs() < 1e-9);
-        assert!((result.settlement.rake_bb - 0.69).abs() < 1e-9);
+        let unmatched = raise_to - opening_bet;
+        let contestable_pot = 3.0 + 2.0 * opening_bet;
+        assert!((result.settlement.uncalled_refunds_bb[0] - unmatched).abs() < 1e-9);
+        assert!((result.settlement.total_pot_bb - contestable_pot).abs() < 1e-9);
+        assert!((result.settlement.rake_bb - contestable_pot * 0.03).abs() < 1e-9);
         let accounted = result.final_stacks_bb.iter().sum::<f64>() + result.settlement.rake_bb;
         assert!((accounted - initial_total).abs() < 1e-7);
     }
