@@ -47,10 +47,17 @@ fn proportional_rake_units(pot_units: u64, fraction: f64) -> u64 {
 /// below the cap can be collected.
 fn rake_cap_units(cap_bb: Option<f64>, chip_unit_bb: f64) -> Result<Option<u64>, ShowdownError> {
     let Some(cap) = cap_bb else { return Ok(None); };
-    let units = (cap / chip_unit_bb).floor();
-    if !units.is_finite() || units < 0.0 || units > u64::MAX as f64 {
+    let raw_units = cap / chip_unit_bb;
+    if !raw_units.is_finite() || raw_units < 0.0 || raw_units > u64::MAX as f64 {
         return Err(ShowdownError::InvalidRake);
     }
+    let nearest = raw_units.round();
+    let tolerance = 4.0 * f64::EPSILON * raw_units.abs().max(1.0);
+    let units = if (raw_units - nearest).abs() <= tolerance {
+        nearest
+    } else {
+        raw_units.floor()
+    };
     Ok(Some(units as u64))
 }
 
@@ -427,6 +434,12 @@ mod tests {
     fn rake_cap_is_limited_to_whole_chip_units() {
         assert_eq!(rake_cap_units(Some(0.029), 0.01).unwrap(), Some(2));
         assert_eq!(rake_cap_units(Some(0.03), 0.01).unwrap(), Some(3));
+        // Decimal chip amounts such as 0.3 / 0.1 can evaluate just below
+        // an integer in binary64 and must not lose a whole chip of cap.
+        assert_eq!(rake_cap_units(Some(0.3), 0.1).unwrap(), Some(3));
+        assert_eq!(rake_cap_units(Some(0.6), 0.2).unwrap(), Some(3));
+        // A genuinely sub-boundary cap still rounds down.
+        assert_eq!(rake_cap_units(Some(0.29), 0.1).unwrap(), Some(2));
         assert_eq!(rake_cap_units(None, 0.01).unwrap(), None);
     }
 
