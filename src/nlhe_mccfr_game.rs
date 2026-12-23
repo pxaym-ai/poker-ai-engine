@@ -3083,8 +3083,8 @@ mod tests {
         assert!(policy.iter().all(|entry| legal.actions().contains(&entry.action)));
     }
 
-    /// Diagnostic only: this deliberately uses a coarse test abstraction to
-    /// measure the real 100BB HU traversal cost and report average-policy skips.
+    /// Diagnostic only: this uses exact private-card buckets and a test public-state
+    /// abstraction to measure real 100BB HU traversal cost and average-policy skips.
     /// It is not a strategy-quality benchmark or an exploitability measurement.
     #[test]
     #[ignore]
@@ -3099,7 +3099,7 @@ mod tests {
         config.rake_cap_bb = None;
 
         let mut solver = NlheHeadsUpSolver::new(
-            config, 0, &[], crate::nlhe_mccfr::ExactPrivateHandAbstraction::new(AllHandsSameBucket), 0x100_BB,
+            config, 0, &[], crate::nlhe_mccfr::ExactPrivateHandAbstraction::new(ExactHeadsUpBuckets), 0x100_BB,
         ).unwrap();
         let started = Instant::now();
         let stats = solver.step().unwrap();
