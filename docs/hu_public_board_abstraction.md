@@ -28,6 +28,14 @@ The orbit counts are exact combinatorial counts, not solver coverage or strategy
 
 A first rejected candidate is rank-gap-only normalization: the same consecutive-rank pattern can represent a six-high straight or a seven-high straight. The evaluator regression test records this distinction, so a future rank/texture signature must preserve absolute rank strength rather than merge boards solely by normalized gaps.
 
+## Stage B implementation: lossless texture signature baseline
+
+The first executable candidate is intentionally lossless modulo global suit relabeling. It is a diagnostic signature, not an information-set abstraction and not a rank-compression proposal.
+
+The new signature records absolute rank multiplicities, all ten straight-window occupancies (including the wheel), per-suit rank masks, and turn/river rank-to-suit markers. Canonical sorting removes suit labels while preserving rank/suit relationships and street order. Tests cover all 24 global suit permutations, flop order invariance, turn/river order sensitivity, absolute-rank distinctions, suit/rank association, invalid lengths, and duplicate cards.
+
+This baseline intentionally makes no new rank merges. It is an oracle against which future lossy candidate keys can be audited. Any lossy candidate must next produce explicit collision families and pass hand/runout evaluator comparisons before it can be considered for solver use.
+
 ## Proposed staged work
 
 ### Stage A — characterize the baseline
