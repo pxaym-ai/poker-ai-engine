@@ -333,12 +333,12 @@ mod tests {
     fn simulator_rejects_unbounded_player_count_before_allocating_stacks() {
         let mut config = NlheConfig::six_max_default();
         config.player_count = usize::MAX;
-        assert_eq!(
+        assert!(matches!(
             HandSimulator::new(config, 0, 1),
             Err(HandSimulatorError::Setup(
                 HandSetupError::InvalidConfig(crate::nlhe::NlheConfigError::InvalidPlayerCount)
             ))
-        );
+        ));
     }
 
     #[test]
