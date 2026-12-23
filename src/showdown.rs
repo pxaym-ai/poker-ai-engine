@@ -87,7 +87,7 @@ pub fn settle_showdown(
         let top: Vec<usize> = players.iter().enumerate()
             .filter_map(|(i, p)| (p.total_committed_bb == highest).then_some(i))
             .collect();
-        if top.len() == 1 && levels.len() >= 2 && !players[top[0]].folded {
+        if top.len() == 1 && levels.len() >= 2 {
             let second = levels[levels.len() - 2];
             let refund = (highest - second).max(0.0);
             adjusted[top[0]].total_committed_bb -= refund;
@@ -193,7 +193,7 @@ pub fn settle_fold(
             .filter_map(|(index, player)|
                 (player.total_committed_bb == highest).then_some(index))
             .collect();
-        if top.len() == 1 && top[0] == active[0] && levels.len() >= 2 {
+        if top.len() == 1 && levels.len() >= 2 {
             let second = levels[levels.len() - 2];
             refunds[top[0]] = (highest - second).max(0.0);
         }
@@ -304,6 +304,19 @@ mod tests {
     }
 
     #[test]
+    fn fold_settlement_refunds_unique_uncalled_excess_to_folded_contributor() {
+        let players = [player(100.0, true), player(50.0, false)];
+        let result = settle_fold(&players, 0.03, None, true).unwrap();
+
+        assert!((result.uncalled_refunds_bb[0] - 50.0).abs() < EPSILON);
+        assert!((result.total_pot_bb - 100.0).abs() < EPSILON);
+        assert!((result.rake_bb - 3.0).abs() < EPSILON);
+        assert!((result.utilities[0] + 50.0).abs() < EPSILON);
+        assert!((result.utilities[1] - 47.0).abs() < EPSILON);
+        assert!((result.utilities.iter().sum::<f64>() + result.rake_bb).abs() < EPSILON);
+    }
+
+    #[test]
     fn postflop_fold_respects_rake_cap_after_uncalled_refund() {
         let players = [
             player(100.0, false),
@@ -387,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn awards_unique_folded_top_contribution_to_remaining_live_player() {
+    fn refunds_unique_uncalled_excess_even_when_top_contributor_folded() {
         let players = [player(100.0, true), player(50.0, false)];
         let hands = [
             [c(Rank::Ace, Suit::Spades), c(Rank::Ace, Suit::Hearts)],
@@ -395,9 +408,10 @@ mod tests {
         ];
         let result = settle_showdown(&players, &hands, &board(), 0.0, None).unwrap();
 
-        assert!((result.total_pot_bb - 150.0).abs() < EPSILON);
-        assert!((result.utilities[0] + 100.0).abs() < EPSILON);
-        assert!((result.utilities[1] - 100.0).abs() < EPSILON);
+        assert!((result.uncalled_refunds_bb[0] - 50.0).abs() < EPSILON);
+        assert!((result.total_pot_bb - 100.0).abs() < EPSILON);
+        assert!((result.utilities[0] + 50.0).abs() < EPSILON);
+        assert!((result.utilities[1] - 50.0).abs() < EPSILON);
         assert!((result.utilities.iter().sum::<f64>()).abs() < EPSILON);
     }
 
