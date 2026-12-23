@@ -20,7 +20,7 @@ use crate::nlhe_mccfr::{
     HeadsUpHandClassAbstraction, NlheInformationSetAbstraction, NlhePlayerObservation,
 };
 use crate::card::Card;
-use crate::showdown::settle_showdown;
+use crate::showdown::{settle_fold, settle_showdown};
 use crate::street::Street;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,18 +228,13 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
             .map(|player| state.deal.hole_cards_for(player)
                 .ok_or(CfrTraversalError::InvalidGameState))
             .collect::<Result<Vec<_>, _>>()?;
-        // NLHE rake is collected only after a flop has been dealt. Fold-to-one
-        // terminals use fold_terminal_utility and never reach this method.
-        let rake_fraction = if state.deal.board().len() >= 3 {
-            self.rake_fraction
-        } else {
-            0.0
-        };
+        // This terminal is reached only after the five-card board is complete,
+        // so the configured postflop rake applies to the settled pot.
         settle_showdown(
             state.betting.players(),
             &hole_cards,
             state.deal.board(),
-            rake_fraction,
+            self.rake_fraction,
             self.rake_cap_bb,
         )
         .map(|result| result.utilities)
@@ -247,25 +242,14 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
     }
 
     fn fold_terminal_utility(&self, state: &NlheMccfrState) -> Result<Vec<f64>, CfrTraversalError> {
-        let active: Vec<usize> = state.betting.players().iter().enumerate()
-            .filter_map(|(index, player)| (!player.folded).then_some(index))
-            .collect();
-        if active.len() != 1 {
-            return Err(CfrTraversalError::InvalidGameState);
-        }
-        let total_pot: f64 = state.betting.players().iter()
-            .map(|player| player.total_committed_bb)
-            .sum();
-        if !total_pot.is_finite() {
-            return Err(CfrTraversalError::InvalidTerminalUtilities);
-        }
-        Ok(state.betting.players().iter().enumerate().map(|(index, player)| {
-            if index == active[0] {
-                total_pot - player.total_committed_bb
-            } else {
-                -player.total_committed_bb
-            }
-        }).collect())
+        settle_fold(
+            state.betting.players(),
+            self.rake_fraction,
+            self.rake_cap_bb,
+            state.deal.board().len() >= 3,
+        )
+        .map(|result| result.utilities)
+        .map_err(|_| CfrTraversalError::InvalidTerminalUtilities)
     }
 }
 
@@ -1455,6 +1439,9 @@ mod tests {
     fn game() -> (NlheMccfrGame<ExactVisibleBuckets>, NlheMccfrState) {
         let mut config = NlheConfig::six_max_default();
         config.player_count = 2;
+        // Most game-adapter unit tests verify zero-sum mechanics independently
+        // of rake. Dedicated cash-game tests opt into the production 3% rule.
+        config.rake_fraction = 0.0;
         NlheMccfrGame::new(config, 0, &[], ExactVisibleBuckets).unwrap()
     }
 
