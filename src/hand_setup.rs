@@ -1,6 +1,6 @@
 use crate::nlhe::{NlheConfig, NlheConfigError, PublicPlayerState};
 
-const EPSILON: f64 = 1e-9;
+const EPSILON: f64 = 1e-9; // Test-only comparison tolerance.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandSetupError {
@@ -90,6 +90,7 @@ pub fn initialize_hand_with_stacks(
         }
     }).collect();
 
+    let epsilon = config.chip_unit_bb * 1e-8;
     let mut pot_bb = 0.0;
     // Antes contribute to the pot but are not street bets.
     if config.ante_bb > 0.0 {
@@ -98,7 +99,7 @@ pub fn initialize_hand_with_stacks(
             player.stack_bb -= paid;
             player.total_committed_bb += paid;
             pot_bb += paid;
-            player.all_in = player.stack_bb <= EPSILON;
+            player.all_in = player.stack_bb <= epsilon;
         }
     }
 
@@ -200,6 +201,19 @@ mod tests {
         assert_eq!(hand.players[0].committed_this_street_bb, 0.5);
         assert_eq!(hand.players[1].committed_this_street_bb, 1.0);
         assert_eq!(hand.positions.preflop_first_to_act, Some(0));
+    }
+
+
+    #[test]
+    fn short_blinds_are_all_in_even_with_a_sub_nanobb_chip_unit() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.chip_unit_bb = 1e-10;
+        let hand = initialize_hand_with_stacks(config, 0, &[0.5, 1.0]).unwrap();
+        assert!(hand.players[0].all_in);
+        assert!(hand.players[1].all_in);
+        assert_eq!(hand.positions.preflop_first_to_act, None);
+        assert!((hand.pot_bb - 1.5).abs() < 1e-12);
     }
 
     #[test]
