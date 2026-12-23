@@ -748,6 +748,138 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             return Ok(Some(inclusion_probability));
         }
 
+        // Exact preflop inclusion for abstract private-hand buckets. Replaying
+        // the complete public betting history handles later raises and re-raises,
+        // not only the first response. Opponent actions are weighted by the
+        // current sampling policy; traverser actions are fully expanded.
+        if !self.abstraction.private_hand_bucket_is_exact_combo_index()
+            && self.abstraction.private_hand_combos_for_bucket(
+                information_set.private_hand_bucket,
+            ).is_some()
+            && information_set.player as usize == traverser
+            && information_set.street == Street::Preflop
+            && root.betting.players().len() == 2
+            && root.betting.current_player().is_some()
+            && root.betting_history.is_empty()
+            && root.deal.is_initial()
+        {
+            let target_history = self.history_interner.lock()
+                .map_err(|_| CfrTraversalError::InvalidGameState)?
+                .resolve(information_set.betting_history_id)
+                .ok_or(CfrTraversalError::InvalidGameState)?
+                .to_vec();
+            if (target_history.is_empty()
+                    && !self.abstraction.preflop_first_actor_information_set_is_root_only())
+                || (!target_history.is_empty()
+                    && !self.abstraction.preflop_heads_up_second_actor_information_set_is_unique())
+            {
+                return Ok(None);
+            }
+            let Some(traverser_hands) = self.abstraction.private_hand_combos_for_bucket(
+                information_set.private_hand_bucket,
+            ) else {
+                return Ok(None);
+            };
+            let available = root.deal.available_cards();
+            if available.len() < 4 {
+                return Err(CfrTraversalError::InvalidGameState);
+            }
+            let pair_count = available.len() * (available.len() - 1) / 2;
+            let remaining_pair_count =
+                (available.len() - 2) * (available.len() - 3) / 2;
+            let assignment_probability =
+                1.0 / (pair_count * remaining_pair_count) as f64;
+            let mut inclusion_probability = 0.0_f64;
+
+            for opponent_first in 0..available.len() {
+                for opponent_second in (opponent_first + 1)..available.len() {
+                    let opponent_hand = [
+                        available[opponent_first], available[opponent_second],
+                    ];
+                    for traverser_hand in &traverser_hands {
+                        if traverser_hand.iter().any(|card| !available.contains(card))
+                            || traverser_hand.iter().any(|card| opponent_hand.contains(card))
+                        {
+                            continue;
+                        }
+                        let hands = if traverser == 0 {
+                            [*traverser_hand, opponent_hand]
+                        } else {
+                            [opponent_hand, *traverser_hand]
+                        };
+                        let mut state = root.clone();
+                        for card in [
+                            hands[0][0], hands[1][0], hands[0][1], hands[1][1],
+                        ] {
+                            state = self.draw_specific_card(&state, card)?;
+                        }
+                        let mut path_probability = 1.0_f64;
+                        let mut path_valid = true;
+
+                        for event in &target_history {
+                            if state.betting.is_complete() {
+                                path_valid = false;
+                                break;
+                            }
+                            let actor = event.player as usize;
+                            let view = self.decision_view(&state)?;
+                            if view.player != actor || actor >= 2 {
+                                path_valid = false;
+                                break;
+                            }
+                            let expected_amount = f64::from_bits(event.amount_to_bb_bits);
+                            let action_index = view.actions().iter().position(|action| {
+                                match (event.action, action) {
+                                    (1, PlayerAction::Fold) => true,
+                                    (2, PlayerAction::Check) => true,
+                                    (3, PlayerAction::Call) => true,
+                                    (4, PlayerAction::BetTo(amount)) =>
+                                        (*amount - expected_amount).abs() <= 1e-9,
+                                    (5, PlayerAction::RaiseTo(amount)) =>
+                                        (*amount - expected_amount).abs() <= 1e-9,
+                                    (6, PlayerAction::AllIn) => true,
+                                    _ => false,
+                                }
+                            });
+                            let Some(action_index) = action_index else {
+                                path_valid = false;
+                                break;
+                            };
+                            if actor != traverser {
+                                let strategy = store.current_strategy_or_uniform(
+                                    view.information_set, view.action_count(),
+                                ).map_err(CfrTraversalError::InformationSet)?;
+                                path_probability *= strategy[action_index];
+                                if path_probability <= 0.0 {
+                                    path_valid = false;
+                                    break;
+                                }
+                            }
+                            state = self.apply_action(&state, action_index)?;
+                            if state.betting.players()[actor].committed_this_street_bb.to_bits()
+                                != event.amount_to_bb_bits
+                            {
+                                path_valid = false;
+                                break;
+                            }
+                        }
+
+                        if !path_valid || state.betting.current_player() != Some(traverser) {
+                            continue;
+                        }
+                        let target_view = self.decision_view(&state)?;
+                        if target_view.information_set == information_set {
+                            inclusion_probability += assignment_probability * path_probability;
+                        }
+                    }
+                }
+            }
+            if inclusion_probability > 0.0 {
+                return Ok(Some(inclusion_probability));
+            }
+            return Ok(None);
+        }
+
         if !self.abstraction.private_hand_bucket_is_exact_combo_index()
             && self.abstraction.preflop_heads_up_second_actor_information_set_is_unique()
             && self.abstraction.preflop_private_hand_bucket_is_order_invariant()
