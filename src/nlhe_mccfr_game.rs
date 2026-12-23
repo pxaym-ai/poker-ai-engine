@@ -5373,7 +5373,15 @@ mod tests {
                     LazyMccfrNode::Chance => {
                         state = game.sample_chance(&state, chance_rng.next_f64()).unwrap().0;
                     }
-                        const EVALUATION_HANDS: u64 = 300;
+                        fn mean_and_ci(values: &[f64]) -> (f64, f64) {
+            let mean = values.iter().sum::<f64>() / values.len() as f64;
+            let variance = values.iter().map(|value| (value - mean).powi(2)).sum::<f64>()
+                / (values.len().saturating_sub(1).max(1)) as f64;
+            let half_width = 1.96 * (variance / values.len() as f64).sqrt();
+            (mean, half_width)
+        }
+
+        const EVALUATION_HANDS: u64 = 300;
         let opponent_styles = [
             EvalOpponentStyle::Uniform,
             EvalOpponentStyle::CallingStation,
