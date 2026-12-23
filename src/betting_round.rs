@@ -215,7 +215,31 @@ impl BettingRoundState {
             return Err(BettingRoundError::WrongActor);
         }
         let legal = self.legal_actions()?;
-        if !legal.iter().any(|candidate| same_action(*candidate, action)) {
+        let actor_state = self.players[actor];
+        let max_to = actor_state.committed_this_street_bb + actor_state.stack_bb;
+        let action_is_legal = match action {
+            // Bet sizing is continuous in NLHE. legal_actions() exposes
+            // representative minimum/all-in choices, while apply_action()
+            // must also accept any target within the legal interval.
+            PlayerAction::BetTo(target) => {
+                target.is_finite()
+                    && self.current_bet_bb <= EPSILON
+                    && self.raise_rights[actor]
+                    && target + EPSILON >= self.min_raise_increment_bb
+                    && target > self.current_bet_bb + EPSILON
+                    && target <= max_to + EPSILON
+            }
+            PlayerAction::RaiseTo(target) => {
+                target.is_finite()
+                    && self.current_bet_bb > EPSILON
+                    && self.raise_rights[actor]
+                    && target + EPSILON >= self.current_bet_bb + self.min_raise_increment_bb
+                    && target > self.current_bet_bb + EPSILON
+                    && target <= max_to + EPSILON
+            }
+            _ => legal.iter().any(|candidate| same_action(*candidate, action)),
+        };
+        if !action_is_legal {
             return Err(BettingRoundError::IllegalAction);
         }
 
@@ -470,6 +494,57 @@ mod tests {
         assert_eq!(round.active_player_count(), 9);
     }
 
+
+    #[test]
+    fn accepts_arbitrary_legal_bet_and_raise_sizes() {
+        let players = vec![
+            player(100.0, 0.0, false, false),
+            player(100.0, 0.0, false, false),
+            player(100.0, 0.0, false, false),
+        ];
+        let mut round = BettingRoundState::new(players, 0, 0, 0.0, 0.0, 2.0).unwrap();
+
+        // 3.5 BB is above the 2 BB minimum opening bet and below the stack.
+        round.apply_action(0, PlayerAction::BetTo(3.5)).unwrap();
+        assert_eq!(round.current_bet_bb(), 3.5);
+        assert_eq!(round.current_player(), Some(1));
+
+        // The minimum raise is 7 BB, but NLHE also permits any larger
+        // non-all-in target up to the player's available stack.
+        round.apply_action(1, PlayerAction::RaiseTo(8.5)).unwrap();
+        assert_eq!(round.current_bet_bb(), 8.5);
+        assert_eq!(round.current_player(), Some(2));
+    }
+
+    #[test]
+    fn arbitrary_bet_and_raise_sizes_still_enforce_minimum_and_stack_caps() {
+        let players = vec![
+            player(5.0, 0.0, false, false),
+            player(100.0, 0.0, false, false),
+        ];
+        let mut round = BettingRoundState::new(players, 0, 0, 0.0, 0.0, 2.0).unwrap();
+        let before = round.clone();
+        assert_eq!(
+            round.apply_action(0, PlayerAction::BetTo(1.5)),
+            Err(BettingRoundError::IllegalAction)
+        );
+        assert_eq!(round, before);
+
+        round.apply_action(0, PlayerAction::BetTo(3.0)).unwrap();
+        let before_raise = round.clone();
+        // A 5 BB target is below the 6 BB minimum raise; 6.01 exceeds
+        // this player's available 5 BB stack.
+        assert_eq!(
+            round.apply_action(1, PlayerAction::RaiseTo(5.0)),
+            Err(BettingRoundError::IllegalAction)
+        );
+        assert_eq!(round, before_raise);
+        assert_eq!(
+            round.apply_action(1, PlayerAction::RaiseTo(101.0)),
+            Err(BettingRoundError::IllegalAction)
+        );
+        assert_eq!(round, before_raise);
+    }
 
     #[test]
     fn rejected_action_does_not_mutate_any_betting_state() {
