@@ -4227,9 +4227,14 @@ mod tests {
         postflop_state = fold_game.apply_action(&postflop_state, fold).unwrap();
         let postflop_fold_utilities =
             fold_game.fold_terminal_utility(&postflop_state).unwrap();
-        let committed: f64 = postflop_state.betting.players().iter()
-            .map(|player| player.total_committed_bb).sum();
-        assert!((postflop_fold_utilities.iter().sum::<f64>() + committed * 0.03).abs() < 1e-8);
+        let mut contributions: Vec<f64> = postflop_state.betting.players().iter()
+            .map(|player| player.total_committed_bb).collect();
+        contributions.sort_by(f64::total_cmp);
+        let committed: f64 = contributions.iter().sum();
+        let uncalled = (contributions[1] - contributions[0]).max(0.0);
+        let contestable_pot = committed - uncalled;
+        assert!((postflop_fold_utilities.iter().sum::<f64>()
+            + contestable_pot * 0.03).abs() < 1e-8);
     }
 
     /// Diagnostic only: this uses 169-class private hands and exact public-board
