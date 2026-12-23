@@ -6,6 +6,8 @@ const EPSILON: f64 = 1e-9;
 pub enum HandSetupError {
     InvalidConfig(NlheConfigError),
     InvalidButton,
+    InvalidStackCount,
+    InvalidStack,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,25 +47,40 @@ pub fn initialize_hand(
     config: NlheConfig,
     button: usize,
 ) -> Result<InitializedHand, HandSetupError> {
+    initialize_hand_with_stacks(config, button, &vec![config.starting_stack_bb; config.player_count])
+}
+
+/// Initialize a hand with an individual starting stack for each seat.
+/// Stack values are validated before antes or blinds are posted.
+pub fn initialize_hand_with_stacks(
+    config: NlheConfig,
+    button: usize,
+    starting_stacks_bb: &[f64],
+) -> Result<InitializedHand, HandSetupError> {
     config.validate().map_err(HandSetupError::InvalidConfig)?;
     let count = config.player_count;
     if button >= count {
         return Err(HandSetupError::InvalidButton);
     }
+    if starting_stacks_bb.len() != count {
+        return Err(HandSetupError::InvalidStackCount);
+    }
+    if starting_stacks_bb.iter().any(|stack| !stack.is_finite() || *stack <= 0.0) {
+        return Err(HandSetupError::InvalidStack);
+    }
 
     let small_blind = if count == 2 { button } else { next_seat(button, count) };
     let big_blind = next_seat(small_blind, count);
 
-    let mut players = vec![
+    let mut players: Vec<PublicPlayerState> = starting_stacks_bb.iter().map(|stack| {
         PublicPlayerState {
-            stack_bb: config.starting_stack_bb,
+            stack_bb: *stack,
             committed_this_street_bb: 0.0,
             total_committed_bb: 0.0,
             folded: false,
             all_in: false,
-        };
-        count
-    ];
+        }
+    }).collect();
 
     let mut pot_bb = 0.0;
     // Antes contribute to the pot but are not street bets.
