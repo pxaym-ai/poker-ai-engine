@@ -9,7 +9,7 @@ pub struct NlheConfig {
     pub big_blind_bb: f64,
     pub ante_bb: f64,
     pub starting_stack_bb: f64,
-    /// Fraction of the pot collected at showdown; 0.0 disables rake.
+    /// Fraction of an eligible pot collected once the flop has been dealt; 0.0 disables rake.
     pub rake_fraction: f64,
     pub rake_cap_bb: Option<f64>,
 }
@@ -31,7 +31,7 @@ impl NlheConfig {
             big_blind_bb: 1.0,
             ante_bb: 0.0,
             starting_stack_bb: 100.0,
-            rake_fraction: 0.0,
+            rake_fraction: 0.03,
             rake_cap_bb: None,
         }
     }
@@ -666,7 +666,8 @@ mod tests {
         assert_eq!(config.big_blind_bb, 1.0);
         assert_eq!(config.ante_bb, 0.0);
         assert_eq!(config.starting_stack_bb, 100.0);
-        assert_eq!(config.rake_fraction, 0.0);
+        assert_eq!(config.rake_fraction, 0.03);
+        assert_eq!(config.rake_cap_bb, None);
     }
 
     #[test]
