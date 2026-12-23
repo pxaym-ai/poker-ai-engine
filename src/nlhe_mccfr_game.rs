@@ -3696,6 +3696,89 @@ mod tests {
         assert!(policy.iter().all(|entry| legal.actions().contains(&entry.action)));
     }
 
+    #[test]
+    fn real_terminal_utilities_apply_uncapped_rake_only_after_flop() {
+        use crate::card::{Rank, Suit};
+
+        let p0 = [
+            Card::new(Rank::Ace, Suit::Spades),
+            Card::new(Rank::Ace, Suit::Hearts),
+        ];
+        let p1 = [
+            Card::new(Rank::King, Suit::Spades),
+            Card::new(Rank::King, Suit::Hearts),
+        ];
+        let board = [
+            Card::new(Rank::Two, Suit::Clubs),
+            Card::new(Rank::Three, Suit::Diamonds),
+            Card::new(Rank::Four, Suit::Hearts),
+            Card::new(Rank::Five, Suit::Spades),
+            Card::new(Rank::Seven, Suit::Clubs),
+        ];
+        let burns = [
+            Card::new(Rank::Eight, Suit::Clubs),
+            Card::new(Rank::Nine, Suit::Diamonds),
+            Card::new(Rank::Ten, Suit::Hearts),
+        ];
+        let selected: Vec<Card> = p0.into_iter().chain(p1).chain(board).chain(burns).collect();
+        let all_cards = crate::nlhe::NlheDeck::new(&[]).unwrap().available_cards();
+        let known_cards: Vec<Card> = all_cards.into_iter()
+            .filter(|card| !selected.contains(card)).collect();
+
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.starting_stack_bb = 100.0;
+        config.ante_bb = 0.0;
+        config.rake_fraction = 0.03;
+        config.rake_cap_bb = None;
+        let (game, root) = NlheMccfrGame::new(
+            config, 0, &known_cards, ExactHeadsUpBuckets,
+        ).unwrap();
+
+        let mut state = root;
+        for card in [p0[0], p1[0], p0[1], p1[1]] {
+            state = game.draw_specific_card(&state, card).unwrap();
+        }
+        let sb_view = game.decision_view(&state).unwrap();
+        let all_in = sb_view.actions().iter()
+            .position(|action| *action == PlayerAction::AllIn).unwrap();
+        state = game.apply_action(&state, all_in).unwrap();
+        let bb_view = game.decision_view(&state).unwrap();
+        let call = bb_view.actions().iter()
+            .position(|action| *action == PlayerAction::Call).unwrap();
+        state = game.apply_action(&state, call).unwrap();
+        assert!(state.betting.is_complete());
+
+        for _ in 0..3 {
+            state = game.deal_next_target_street(&state, &board).unwrap();
+        }
+        let utilities = game.showdown_terminal_utility(&state).unwrap();
+        assert!((utilities[0] - 94.0).abs() < 1e-9);
+        assert!((utilities[1] + 100.0).abs() < 1e-9);
+        assert!((utilities.iter().sum::<f64>() + 6.0).abs() < 1e-9);
+
+        let mut fold_config = NlheConfig::six_max_default();
+        fold_config.player_count = 2;
+        fold_config.starting_stack_bb = 100.0;
+        fold_config.rake_fraction = 0.03;
+        fold_config.rake_cap_bb = None;
+        let (fold_game, fold_root) =
+            NlheMccfrGame::new(fold_config, 0, &[], ExactHeadsUpBuckets).unwrap();
+        let available = fold_root.deal.available_cards();
+        let mut fold_state = fold_root;
+        for card in &available[..4] {
+            fold_state = fold_game.draw_specific_card(&fold_state, *card).unwrap();
+        }
+        let fold_view = fold_game.decision_view(&fold_state).unwrap();
+        let fold = fold_view.actions().iter()
+            .position(|action| *action == PlayerAction::Fold).unwrap();
+        fold_state = fold_game.apply_action(&fold_state, fold).unwrap();
+        let fold_utilities = fold_game.fold_terminal_utility(&fold_state).unwrap();
+        assert!((fold_utilities[0] + 0.5).abs() < 1e-9);
+        assert!((fold_utilities[1] - 0.5).abs() < 1e-9);
+        assert!(fold_utilities.iter().sum::<f64>().abs() < 1e-9);
+    }
+
     /// Diagnostic only: this uses exact private-card buckets and a test public-state
     /// abstraction to measure real 100BB HU traversal cost and average-policy skips.
     /// It is not a strategy-quality benchmark or an exploitability measurement.
