@@ -4191,6 +4191,45 @@ mod tests {
         assert!((fold_utilities[0] + 0.5).abs() < 1e-9);
         assert!((fold_utilities[1] - 0.5).abs() < 1e-9);
         assert!(fold_utilities.iter().sum::<f64>().abs() < 1e-9);
+
+        // Repeat the hand through a real flop and end it with a fold. The
+        // adapter must apply the same 3% uncapped rake as a showdown terminal.
+        let mut postflop_state = fold_root.clone();
+        for card in &available[..4] {
+            postflop_state = fold_game.draw_specific_card(&postflop_state, *card).unwrap();
+        }
+        let sb_view = fold_game.decision_view(&postflop_state).unwrap();
+        let call = sb_view.actions().iter()
+            .position(|action| *action == PlayerAction::Call).unwrap();
+        postflop_state = fold_game.apply_action(&postflop_state, call).unwrap();
+        let bb_view = fold_game.decision_view(&postflop_state).unwrap();
+        let check = bb_view.actions().iter()
+            .position(|action| *action == PlayerAction::Check).unwrap();
+        postflop_state = fold_game.apply_action(&postflop_state, check).unwrap();
+        assert!(postflop_state.betting.is_complete());
+
+        let target_board = postflop_state.deal.available_cards()[..3].to_vec();
+        postflop_state = fold_game
+            .deal_next_target_street(&postflop_state, &target_board).unwrap();
+        assert_eq!(postflop_state.deal.board().len(), 3);
+        let flop_first = fold_game.decision_view(&postflop_state).unwrap();
+        let check = flop_first.actions().iter()
+            .position(|action| *action == PlayerAction::Check).unwrap();
+        postflop_state = fold_game.apply_action(&postflop_state, check).unwrap();
+        let flop_second = fold_game.decision_view(&postflop_state).unwrap();
+        let bet = flop_second.actions().iter()
+            .position(|action| matches!(action, PlayerAction::BetTo(_) | PlayerAction::AllIn))
+            .unwrap();
+        postflop_state = fold_game.apply_action(&postflop_state, bet).unwrap();
+        let facing_bet = fold_game.decision_view(&postflop_state).unwrap();
+        let fold = facing_bet.actions().iter()
+            .position(|action| *action == PlayerAction::Fold).unwrap();
+        postflop_state = fold_game.apply_action(&postflop_state, fold).unwrap();
+        let postflop_fold_utilities =
+            fold_game.fold_terminal_utility(&postflop_state).unwrap();
+        let committed: f64 = postflop_state.betting.players().iter()
+            .map(|player| player.total_committed_bb).sum();
+        assert!((postflop_fold_utilities.iter().sum::<f64>() + committed * 0.03).abs() < 1e-8);
     }
 
     /// Diagnostic only: this uses 169-class private hands and exact public-board
