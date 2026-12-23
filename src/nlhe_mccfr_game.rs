@@ -5357,7 +5357,7 @@ mod tests {
             trained_player: Option<usize>,
             opponent_style: EvalOpponentStyle,
             trained_keys: &std::collections::HashSet<crate::information_set::InformationSetKey>,
-        ) -> ([f64; 2], [u64; 4], [u64; 4], [u64; 4]) {
+        ) -> ([f64; 2], [u64; 4], [u64; 4], [[u64; 4]; 4]) {
             let game = solver.game();
             let mut state = solver.root_state().clone();
             let mut chance_rng = EvalRng::seeded(seed ^ 0xA11C_E5EED);
@@ -5366,7 +5366,7 @@ mod tests {
             let mut missing = [0_u64; 4];
             // Miss diagnostics: exact key, plus nearest-key matches after
             // relaxing one information-set dimension at a time.
-            let mut miss_dimensions = [0_u64; 4];
+            let mut miss_dimensions = [[0_u64; 4]; 4];
             loop {
                 match game.node(&state).unwrap() {
                     LazyMccfrNode::Terminal { utilities } => {
@@ -5430,7 +5430,7 @@ mod tests {
                                             && candidate.public_state_bucket == key.public_state_bucket;
                                     }
                                     for index in 0..4 {
-                                        if relaxed[index] { miss_dimensions[index] += 1; }
+                                        if relaxed[index] { miss_dimensions[street_index][index] += 1; }
                                     }
                                     (action_rng.next_f64() * view.action_count() as f64)
                                         as usize % view.action_count()
@@ -5480,7 +5480,7 @@ mod tests {
                 std::array::from_fn(|_| Vec::with_capacity(EVALUATION_HANDS as usize));
             let mut policy_covered = [[0_u64; 4]; 2];
             let mut policy_missing = [[0_u64; 4]; 2];
-            let mut miss_dimensions = [[0_u64; 4]; 2];
+            let mut miss_dimensions = [[[0_u64; 4]; 4]; 2];
             let trained_keys: std::collections::HashSet<_> = solver.store()
                 .accumulated_average_strategy_snapshot().unwrap().keys().copied().collect();
 
@@ -5499,7 +5499,9 @@ mod tests {
                     for street in 0..4 {
                         policy_covered[trained_player][street] += covered[street];
                         policy_missing[trained_player][street] += missing[street];
-                        miss_dimensions[trained_player][street] += miss_detail[street];
+                        for dimension in 0..4 {
+                            miss_dimensions[trained_player][street][dimension] += miss_detail[street][dimension];
+                        }
                     }
                 }
             }
@@ -5524,7 +5526,7 @@ mod tests {
                 }).collect();
                 assert!(covered > 0, "trained policy must be queried for {style_name}");
                 println!(
-                    "HU 100BB opponent-profile evaluation, style={style_name}, player={}, paired_hands={EVALUATION_HANDS}: trained={trained_mean:.4} BB +/- {trained_ci:.4}, profile_mirror_baseline={baseline_mean:.4} BB +/- {baseline_ci:.4}, paired_delta={difference_mean:.4} BB +/- {difference_ci:.4}, policy_coverage={coverage:.2}% ({covered}/{queries}), by_street=[preflop {}, flop {}, turn {}, river {}], miss_relaxed_key_matches={:?}",
+                    "HU 100BB opponent-profile evaluation, style={style_name}, player={}, paired_hands={EVALUATION_HANDS}: trained={trained_mean:.4} BB +/- {trained_ci:.4}, profile_mirror_baseline={baseline_mean:.4} BB +/- {baseline_ci:.4}, paired_delta={difference_mean:.4} BB +/- {difference_ci:.4}, policy_coverage={coverage:.2}% ({covered}/{queries}), by_street=[preflop {}, flop {}, turn {}, river {}], miss_relaxed_key_matches_by_street={:?}",
                     player,
                     street_coverage[0], street_coverage[1],
                     street_coverage[2], street_coverage[3],
