@@ -25,6 +25,7 @@ pub enum NlheConfigError {
     InvalidAnte,
     InvalidRake,
     InvalidChipUnit,
+    InvalidChipAmount,
 }
 
 impl NlheConfig {
@@ -60,6 +61,18 @@ impl NlheConfig {
         }
         if !self.chip_unit_bb.is_finite() || self.chip_unit_bb <= 0.0 {
             return Err(NlheConfigError::InvalidChipUnit);
+        }
+        let aligned = |amount: f64| {
+            let units = amount / self.chip_unit_bb;
+            units.is_finite()
+                && (units - units.round()).abs() <= 1e-7_f64.max(units.abs() * 1e-10)
+        };
+        if !aligned(self.small_blind_bb)
+            || !aligned(self.big_blind_bb)
+            || !aligned(self.ante_bb)
+            || !aligned(self.starting_stack_bb)
+        {
+            return Err(NlheConfigError::InvalidChipAmount);
         }
         if !self.rake_fraction.is_finite() || !(0.0..=1.0).contains(&self.rake_fraction)
             || self.rake_cap_bb.is_some_and(|cap| !cap.is_finite() || cap < 0.0)
