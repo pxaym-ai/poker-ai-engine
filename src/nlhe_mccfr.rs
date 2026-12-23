@@ -1131,6 +1131,72 @@ impl NlheDecisionView {
         betting.apply_action(self.player, action)?;
         Ok(())
     }
+    #[test]
+    fn rank_suit_abstraction_compresses_fixed_flop_hands_with_exact_preimages() {
+        use std::collections::{HashMap, HashSet};
+
+        let board = vec![
+            card(Rank::Ace, Suit::Spades),
+            card(Rank::King, Suit::Diamonds),
+            card(Rank::Two, Suit::Clubs),
+        ];
+        let abstraction = HeadsUpPostflopRankSuitAbstraction::new(ObservationOnlyBuckets);
+        let public = {
+            let mut state = public_state();
+            state.street = Street::Flop;
+            state.board = board.clone();
+            state
+        };
+        let observation = NlhePlayerObservation::new(
+            0,
+            [card(Rank::Queen, Suit::Spades), card(Rank::Jack, Suit::Spades)],
+            public,
+        ).unwrap();
+        let public_bucket = abstraction.public_state_bucket(&observation);
+
+        let mut expected: HashMap<u32, HashSet<u32>> = HashMap::new();
+        let mut legal_combos = 0_usize;
+        for first in 0..52_u32 {
+            for second in (first + 1)..52_u32 {
+                let hand = [exact_card_from_id(first).unwrap(), exact_card_from_id(second).unwrap()];
+                if hand.iter().any(|hole| board.contains(hole)) {
+                    continue;
+                }
+                legal_combos += 1;
+                let bucket = postflop_rank_suit_hand_bucket(hand, &board).unwrap();
+                expected.entry(bucket).or_default()
+                    .insert(exact_private_hand_bucket(hand).unwrap());
+            }
+        }
+
+        assert_eq!(legal_combos, 49 * 48 / 2);
+        assert!(expected.len() < legal_combos,
+            "the rank/suit abstraction should merge concrete hands on this fixed flop");
+
+        for (bucket, expected_hands) in &expected {
+            let preimages = abstraction.private_hand_board_preimages_for_bucket(
+                *bucket, public_bucket, Street::Flop,
+            ).unwrap();
+            let actual_hands: HashSet<u32> = preimages.iter()
+                .map(|(hand, preimage_board)| {
+                    assert_eq!(exact_public_board_bucket(preimage_board), Some(public_bucket));
+                    assert_eq!(postflop_rank_suit_hand_bucket(*hand, preimage_board), Some(*bucket));
+                    exact_private_hand_bucket(*hand).unwrap()
+                })
+                .collect();
+            assert_eq!(&actual_hands, expected_hands,
+                "joint preimages must enumerate every and only concrete hand in bucket {bucket}");
+        }
+
+        let observed_preimages: usize = expected.keys().map(|bucket| {
+            abstraction.private_hand_board_preimages_for_bucket(
+                *bucket, public_bucket, Street::Flop,
+            ).unwrap().len()
+        }).sum();
+        assert_eq!(observed_preimages, legal_combos,
+            "all legal concrete hands must occur exactly once across the bucket preimages");
+    }
+
 }
 
 #[cfg(test)]
