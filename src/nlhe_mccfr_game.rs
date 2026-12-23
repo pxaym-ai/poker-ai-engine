@@ -16,7 +16,8 @@ use crate::nlhe::{
     PublicGameState, BettingEvent, BettingActionKind,
 };
 use crate::nlhe_mccfr::{
-    exact_private_hand_from_bucket, NlheInformationSetAbstraction, NlhePlayerObservation,
+    exact_private_hand_from_bucket, exact_public_board_from_bucket,
+    NlheInformationSetAbstraction, NlhePlayerObservation,
 };
 use crate::card::Card;
 use crate::showdown::settle_showdown;
@@ -401,6 +402,221 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
         traverser: usize,
         store: &InformationSetStore,
     ) -> Result<Option<f64>, CfrTraversalError> {
+        if self.abstraction.private_hand_bucket_is_exact_combo_index()
+            && self.abstraction.public_board_bucket_is_exact()
+            && information_set.player as usize == traverser
+            && information_set.street != Street::Preflop
+            && root.betting.players().len() == 2
+            && root.betting.current_player().is_some()
+            && root.betting_history.is_empty()
+            && root.deal.is_initial()
+        {
+            let Some(traverser_hand) =
+                exact_private_hand_from_bucket(information_set.private_hand_bucket)
+            else {
+                return Ok(None);
+            };
+            let Some(target_board) = exact_public_board_from_bucket(
+                information_set.public_state_bucket, information_set.street,
+            ) else {
+                return Ok(None);
+            };
+            let available = root.deal.available_cards();
+            if available.len() < 8
+                || traverser_hand.iter().any(|card| !available.contains(card))
+                || target_board.iter().any(|card| !available.contains(card)
+                    || traverser_hand.contains(card))
+            {
+                return Ok(None);
+            }
+
+            let cards_after_hole = available.len() - 4;
+            if cards_after_hole < target_board.len() + 1 {
+                return Ok(None);
+            }
+            let flop_denominator = cards_after_hole
+                * (cards_after_hole - 1)
+                * (cards_after_hole - 2) / 6;
+            if flop_denominator == 0 {
+                return Ok(None);
+            }
+            let mut board_probability = 1.0 / flop_denominator as f64;
+            if information_set.street == Street::Turn
+                || information_set.street == Street::River
+            {
+                if cards_after_hole <= 3 {
+                    return Ok(None);
+                }
+                board_probability /= (cards_after_hole - 3) as f64;
+            }
+            if information_set.street == Street::River {
+                if cards_after_hole <= 4 {
+                    return Ok(None);
+                }
+                board_probability /= (cards_after_hole - 4) as f64;
+            }
+
+            let target_history = self.history_interner.lock()
+                .map_err(|_| CfrTraversalError::InvalidGameState)?
+                .resolve(information_set.betting_history_id)
+                .ok_or(CfrTraversalError::InvalidGameState)?
+                .to_vec();
+            let opponent = 1 - traverser;
+            let ordered_deal_count = available.len()
+                * (available.len() - 1)
+                * (available.len() - 2)
+                * (available.len() - 3);
+            let unordered_assignment_probability = 4.0 / ordered_deal_count as f64;
+            let mut inclusion_probability = 0.0_f64;
+
+            for first in 0..available.len() {
+                for second in (first + 1)..available.len() {
+                    let opponent_hand = [available[first], available[second]];
+                    if traverser_hand.iter().any(|card| opponent_hand.contains(card))
+                        || target_board.iter().any(|card| opponent_hand.contains(card))
+                    {
+                        continue;
+                    }
+                    let hands = if traverser == 0 {
+                        [traverser_hand, opponent_hand]
+                    } else {
+                        [opponent_hand, traverser_hand]
+                    };
+                    let mut state = root.clone();
+                    let deal_order = [
+                        hands[0][0], hands[1][0], hands[0][1], hands[1][1],
+                    ];
+                    for card in deal_order {
+                        state = self.draw_specific_card(&state, card)?;
+                    }
+
+                    let mut path_probability = 1.0_f64;
+                    for event in &target_history {
+                        while state.betting.is_complete()
+                            && state.deal.board().len() < target_board.len()
+                        {
+                            state = self.deal_next_target_street(&state, &target_board)?;
+                        }
+
+                        let actor = event.player as usize;
+                        if actor >= 2 || state.betting.current_player() != Some(actor) {
+                            path_probability = 0.0;
+                            break;
+                        }
+                        let street = Street::from_board(state.deal.board())
+                            .map_err(|_| CfrTraversalError::InvalidGameState)?;
+                        let public = PublicGameState {
+                            street,
+                            board: state.deal.board().to_vec(),
+                            players: state.betting.players().to_vec(),
+                            button: state.betting.button(),
+                            current_player: actor,
+                            pot_bb: state.betting.pot_bb(),
+                            current_bet_bb: state.betting.current_bet_bb(),
+                            min_raise_increment_bb: state.betting.min_raise_increment_bb(),
+                            betting_history: state.betting_history.clone(),
+                        };
+                        let observation = NlhePlayerObservation::new(
+                            actor, hands[actor], public,
+                        ).map_err(|_| CfrTraversalError::InvalidGameState)?;
+                        let view = self.observation_decision_view(&observation, &state.betting)?;
+                        let expected_amount = f64::from_bits(event.amount_to_bb_bits);
+                        let action_index = view.actions().iter().position(|action| {
+                            match (event.action, action) {
+                                (1, PlayerAction::Fold) => true,
+                                (2, PlayerAction::Check) => true,
+                                (3, PlayerAction::Call) => true,
+                                (4, PlayerAction::BetTo(amount)) =>
+                                    (*amount - expected_amount).abs() <= 1e-9,
+                                (5, PlayerAction::RaiseTo(amount)) =>
+                                    (*amount - expected_amount).abs() <= 1e-9,
+                                (6, PlayerAction::AllIn) => true,
+                                _ => false,
+                            }
+                        });
+                        let Some(action_index) = action_index else {
+                            path_probability = 0.0;
+                            break;
+                        };
+
+                        if actor != traverser {
+                            let strategy = store.current_strategy_or_uniform(
+                                view.information_set, view.action_count(),
+                            ).map_err(CfrTraversalError::InformationSet)?;
+                            path_probability *= strategy[action_index];
+                            if path_probability <= 0.0 {
+                                break;
+                            }
+                        }
+
+                        view.apply_index(&mut state.betting, action_index)
+                            .map_err(|_| CfrTraversalError::InvalidGameTransition)?;
+                        let action_kind = match event.action {
+                            1 => BettingActionKind::Fold,
+                            2 => BettingActionKind::Check,
+                            3 => BettingActionKind::Call,
+                            4 => BettingActionKind::Bet,
+                            5 => BettingActionKind::Raise,
+                            6 => BettingActionKind::AllIn,
+                            _ => return Err(CfrTraversalError::InvalidGameState),
+                        };
+                        let amount_to_bb =
+                            state.betting.players()[actor].committed_this_street_bb;
+                        if amount_to_bb.to_bits() != event.amount_to_bb_bits {
+                            path_probability = 0.0;
+                            break;
+                        }
+                        state.betting_history.push(BettingEvent {
+                            player: actor as u8,
+                            action: action_kind,
+                            amount_to_bb,
+                        });
+                    }
+
+                    while path_probability > 0.0
+                        && state.betting.is_complete()
+                        && state.deal.board().len() < target_board.len()
+                    {
+                        state = self.deal_next_target_street(&state, &target_board)?;
+                    }
+                    if path_probability <= 0.0
+                        || state.deal.board().len() != target_board.len()
+                        || state.betting.current_player() != Some(traverser)
+                    {
+                        continue;
+                    }
+
+                    let public = PublicGameState {
+                        street: information_set.street,
+                        board: state.deal.board().to_vec(),
+                        players: state.betting.players().to_vec(),
+                        button: state.betting.button(),
+                        current_player: traverser,
+                        pot_bb: state.betting.pot_bb(),
+                        current_bet_bb: state.betting.current_bet_bb(),
+                        min_raise_increment_bb: state.betting.min_raise_increment_bb(),
+                        betting_history: state.betting_history.clone(),
+                    };
+                    let observation = NlhePlayerObservation::new(
+                        traverser, traverser_hand, public,
+                    ).map_err(|_| CfrTraversalError::InvalidGameState)?;
+                    let target_view =
+                        self.observation_decision_view(&observation, &state.betting)?;
+                    if target_view.information_set != information_set {
+                        return Err(CfrTraversalError::InvalidGameState);
+                    }
+
+                    inclusion_probability += unordered_assignment_probability
+                        * board_probability * path_probability;
+                }
+            }
+
+            if inclusion_probability <= 0.0 {
+                return Ok(None);
+            }
+            return Ok(Some(inclusion_probability));
+        }
+
         if self.abstraction.postflop_multiway_information_set_union_is_exact()
             && information_set.player as usize == traverser
             && information_set.street != Street::Preflop
