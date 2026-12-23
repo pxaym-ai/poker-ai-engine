@@ -2244,8 +2244,8 @@ mod tests {
             );
             assert_eq!(
                 state.deal.phase(),
-                NlheDealPhase::River,
-                "river transition entered in wrong deal phase"
+                NlheDealPhase::BurnRiver,
+                "river transition must begin at the burn-before-river phase"
             );
             assert_eq!(board.len(), 5, "river preimage must contain five board cards");
             assert!(
