@@ -112,7 +112,7 @@ impl BettingRoundState {
                 maximum_commitment = maximum_commitment.max(player.committed_this_street_bb);
             }
         }
-        if (maximum_commitment - current_bet_bb).abs() > 1e-8 {
+        if (maximum_commitment - current_bet_bb).abs() > epsilon {
             return Err(BettingRoundError::InvalidCurrentBet);
         }
         if players[first_actor].folded || players[first_actor].all_in {
@@ -427,6 +427,22 @@ mod tests {
         }
     }
 
+
+
+    #[test]
+    fn tiny_chip_units_reject_a_current_bet_below_the_actual_commitment() {
+        let unit = 1e-10;
+        let players = vec![
+            player(0.0, 1e-10, false, true),
+            player(1e-10, 0.0, false, false),
+        ];
+        assert_eq!(
+            BettingRoundState::new_with_chip_unit(
+                players, 0, 1, 1e-10, 0.0, 1e-10, unit,
+            ),
+            Err(BettingRoundError::InvalidCurrentBet),
+        );
+    }
 
     #[test]
     fn tiny_chip_units_do_not_turn_real_stacks_or_bets_into_zero() {
