@@ -292,6 +292,81 @@ mod tests {
         assert_eq!(hand.result().unwrap().reason, HandEndReason::Showdown);
         assert_eq!(hand.result().unwrap().board.len(), 5);
     }
+
+    fn drive_to_street_with_calls_and_checks(hand: &mut HandSimulator, target: Street) {
+        while !hand.is_complete() && hand.street() != target {
+            let actor = hand.current_actor().unwrap();
+            let actions = hand.legal_actions().unwrap();
+            let action = if actions.contains(&PlayerAction::Call) { PlayerAction::Call }
+                else if actions.contains(&PlayerAction::Check) { PlayerAction::Check }
+                else { panic!("unexpected action menu while advancing streets: {:?}", actions) };
+            hand.apply_action(actor, action).unwrap();
+        }
+    }
+
+    #[test]
+    fn nine_player_hand_completes_through_all_streets_without_folds() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 9;
+        config.rake_fraction = 0.0;
+        let initial_total = config.starting_stack_bb * config.player_count as f64;
+        let mut hand = HandSimulator::new(config, 7, 0x909).unwrap();
+        let mut steps = 0;
+        while !hand.is_complete() {
+            steps += 1;
+            assert!(steps < 128);
+            let actor = hand.current_actor().unwrap();
+            let actions = hand.legal_actions().unwrap();
+            let action = if actions.contains(&PlayerAction::Call) { PlayerAction::Call }
+                else if actions.contains(&PlayerAction::Check) { PlayerAction::Check }
+                else { panic!("unexpected action menu: {:?}", actions) };
+            hand.apply_action(actor, action).unwrap();
+        }
+        let result = hand.result().unwrap();
+        assert_eq!(result.reason, HandEndReason::Showdown);
+        assert_eq!(result.board.len(), 5);
+        assert!((result.final_stacks_bb.iter().sum::<f64>() - initial_total).abs() < 1e-7);
+    }
+
+    #[test]
+    fn fold_on_flop_finishes_with_three_public_cards() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.rake_fraction = 0.0;
+        let mut hand = HandSimulator::new(config, 0, 0xF10).unwrap();
+        // Complete the preflop round.
+        hand.apply_action(0, PlayerAction::Call).unwrap();
+        hand.apply_action(1, PlayerAction::Check).unwrap();
+        assert_eq!(hand.street(), Street::Flop);
+        let actor = hand.current_actor().unwrap();
+        hand.apply_action(actor, PlayerAction::BetTo(2.0)).unwrap();
+        let folder = hand.current_actor().unwrap();
+        hand.apply_action(folder, PlayerAction::Fold).unwrap();
+        let result = hand.result().unwrap();
+        assert_eq!(result.reason, HandEndReason::EveryoneFolded);
+        assert_eq!(result.board.len(), 3);
+    }
+
+    #[test]
+    fn turn_and_river_checkdown_reaches_showdown_with_five_cards() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.rake_fraction = 0.0;
+        let mut hand = HandSimulator::new(config, 0, 0x715).unwrap();
+        drive_to_street_with_calls_and_checks(&mut hand, Street::Turn);
+        assert_eq!(hand.street(), Street::Turn);
+        drive_to_street_with_calls_and_checks(&mut hand, Street::River);
+        assert_eq!(hand.street(), Street::River);
+        drive_to_street_with_calls_and_checks(&mut hand, Street::River);
+        while !hand.is_complete() {
+            let actor = hand.current_actor().unwrap();
+            hand.apply_action(actor, PlayerAction::Check).unwrap();
+        }
+        let result = hand.result().unwrap();
+        assert_eq!(result.reason, HandEndReason::Showdown);
+        assert_eq!(result.board.len(), 5);
+    }
+
     #[test]
     fn seeded_random_legal_hands_preserve_cards_and_chip_accounting() {
         for seed in 1_u64..=256 {
