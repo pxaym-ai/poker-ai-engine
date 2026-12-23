@@ -1987,6 +1987,36 @@ mod tests {
     }
 
 
+    /// Reject rank-gap-only board abstraction: identical local rank spacing
+    /// can still change the absolute made-hand strength and showdown ordering.
+    #[test]
+    fn rank_gap_similarity_does_not_imply_strategic_equivalence() {
+        let lower = [
+            card(Rank::Two, Suit::Clubs),
+            card(Rank::Three, Suit::Diamonds),
+            card(Rank::Four, Suit::Hearts),
+            card(Rank::Five, Suit::Spades),
+            card(Rank::Six, Suit::Clubs),
+        ];
+        let higher = [
+            card(Rank::Three, Suit::Clubs),
+            card(Rank::Four, Suit::Diamonds),
+            card(Rank::Five, Suit::Hearts),
+            card(Rank::Six, Suit::Spades),
+            card(Rank::Seven, Suit::Clubs),
+        ];
+
+        let lower_value = crate::evaluator::evaluate(&lower).unwrap();
+        let higher_value = crate::evaluator::evaluate(&higher).unwrap();
+        assert_eq!(lower_value.category, crate::evaluator::HandCategory::Straight);
+        assert_eq!(higher_value.category, crate::evaluator::HandCategory::Straight);
+        assert_eq!(lower_value.kickers[0], 6);
+        assert_eq!(higher_value.kickers[0], 7);
+        assert_ne!(lower_value, higher_value,
+            "a normalized rank-gap signature must not merge distinct absolute straight strengths");
+    }
+
+
     /// Exact Burnside census of public-board suit-isomorphism orbits.
     ///
     /// Flops are unordered; turn and river are ordered after the flop. The
@@ -2062,6 +2092,9 @@ mod tests {
         assert_eq!(fixed_turn_sum % SUIT_PERMUTATIONS, 0);
         assert_eq!(fixed_river_sum % SUIT_PERMUTATIONS, 0);
         assert_eq!(canonical_flop_keys.len() as u64, flop_orbits);
+        assert_eq!(flop_orbits, 1_755);
+        assert_eq!(turn_orbits, 63_193);
+        assert_eq!(river_orbits, 2_554_656);
         assert!(flop_orbits < RAW_FLOPS);
         assert!(turn_orbits < RAW_TURNS);
         assert!(river_orbits < RAW_RIVERS);
