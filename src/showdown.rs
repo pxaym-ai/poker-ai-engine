@@ -387,16 +387,18 @@ mod tests {
     }
 
     #[test]
-    fn does_not_accept_a_unique_folded_top_contribution_as_a_contestable_pot() {
+    fn awards_unique_folded_top_contribution_to_remaining_live_player() {
         let players = [player(100.0, true), player(50.0, false)];
         let hands = [
             [c(Rank::Ace, Suit::Spades), c(Rank::Ace, Suit::Hearts)],
             [c(Rank::King, Suit::Spades), c(Rank::King, Suit::Hearts)],
         ];
-        assert_eq!(
-            settle_showdown(&players, &hands, &board(), 0.0, None),
-            Err(ShowdownError::SidePot(SidePotError::NoEligiblePlayerForPot))
-        );
+        let result = settle_showdown(&players, &hands, &board(), 0.0, None).unwrap();
+
+        assert!((result.total_pot_bb - 150.0).abs() < EPSILON);
+        assert!((result.utilities[0] + 100.0).abs() < EPSILON);
+        assert!((result.utilities[1] - 100.0).abs() < EPSILON);
+        assert!((result.utilities.iter().sum::<f64>()).abs() < EPSILON);
     }
 
     #[test]
@@ -418,8 +420,8 @@ mod tests {
         assert!((result.total_pot_bb - 300.0).abs() < EPSILON);
         assert!((result.utilities[0] + 100.0).abs() < EPSILON);
         assert!((result.utilities[1] + 100.0).abs() < EPSILON);
-        assert!((result.utilities[2] - 250.0).abs() < EPSILON);
-        assert!((result.utilities[3] + 50.0).abs() < EPSILON);
+        assert!((result.utilities[2] + 50.0).abs() < EPSILON);
+        assert!((result.utilities[3] - 250.0).abs() < EPSILON);
         assert!((result.utilities.iter().sum::<f64>()).abs() < EPSILON);
     }
 
