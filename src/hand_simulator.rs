@@ -126,19 +126,24 @@ impl HandSimulator {
         }
 
         self.reveal_next_street();
-        let first = self.next_actionable_after_button()
+        let first = self.next_postflop_actor()
             .ok_or(HandSimulatorError::Betting(BettingRoundError::NoActionAvailable))?;
-        self.round = Some(BettingRoundState::new(
-            self.players.clone(), self.button, first,
-            self.players.iter().map(|p| p.total_committed_bb).sum(),
-            0.0, self.config.big_blind_bb,
-        )?);
+        // Carry the completed round's authoritative pot forward, while
+        // resetting street commitments through the betting-round transition.
+        let next_round = self.round.as_ref()
+            .ok_or(HandSimulatorError::Betting(BettingRoundError::NoActionAvailable))?
+            .next_street(first, self.config.big_blind_bb)?;
+        self.players = next_round.players().to_vec();
+        self.round = Some(next_round);
         Ok(())
     }
 
-    fn next_actionable_after_button(&self) -> Option<usize> {
+    fn next_postflop_actor(&self) -> Option<usize> {
         let count = self.players.len();
-        (1..=count).map(|offset| (self.button + offset) % count)
+        // Heads-up: the button is also the small blind and acts first postflop.
+        // Three or more players: action starts immediately left of the button.
+        let start = if count == 2 { self.button } else { (self.button + 1) % count };
+        (0..count).map(|offset| (start + offset) % count)
             .find(|&i| !self.players[i].folded && !self.players[i].all_in)
     }
 
@@ -194,6 +199,12 @@ mod tests {
         let mut hand = HandSimulator::new(config, 0, 41).unwrap();
         let actor = hand.current_actor().unwrap();
         hand.apply_action(actor, PlayerAction::Fold).unwrap();
+        // The remaining players must still receive their turns; everyone
+        // folds to the big blind, which ends the hand.
+        while !hand.is_complete() {
+            let next = hand.current_actor().unwrap();
+            hand.apply_action(next, PlayerAction::Fold).unwrap();
+        }
         assert!(hand.is_complete());
         let result = hand.result().unwrap();
         assert_eq!(result.reason, HandEndReason::EveryoneFolded);
