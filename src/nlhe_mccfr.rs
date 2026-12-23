@@ -634,6 +634,18 @@ impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
     fn preflop_heads_up_second_actor_information_set_is_unique(&self) -> bool {
         self.inner.preflop_heads_up_second_actor_information_set_is_unique()
     }
+
+    fn postflop_heads_up_second_actor_information_set_is_unique(&self) -> bool {
+        self.inner.postflop_heads_up_second_actor_information_set_is_unique()
+    }
+
+    fn postflop_heads_up_multi_action_information_set_union_is_exact(&self) -> bool {
+        self.inner.postflop_heads_up_multi_action_information_set_union_is_exact()
+    }
+
+    fn postflop_multiway_information_set_union_is_exact(&self) -> bool {
+        self.inner.postflop_multiway_information_set_union_is_exact()
+    }
 }
 
 /// A single MCCFR decision node's stable action-index mapping.
