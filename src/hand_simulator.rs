@@ -1,0 +1,255 @@
+use crate::betting_round::{BettingRoundError, BettingRoundState, PlayerAction};
+use crate::hand_setup::{initialize_hand, HandSetupError};
+use crate::nlhe::{deal_holdem, DealError, HoldemDeal, NlheConfig, PublicPlayerState};
+use crate::showdown::{settle_fold, settle_showdown, ShowdownError, ShowdownResult};
+use crate::street::Street;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum HandSimulatorError {
+    Setup(HandSetupError),
+    Deal(DealError),
+    Betting(BettingRoundError),
+    Settlement(ShowdownError),
+    HandAlreadyComplete,
+    InvalidSeed,
+}
+
+impl From<HandSetupError> for HandSimulatorError {
+    fn from(value: HandSetupError) -> Self { Self::Setup(value) }
+}
+impl From<DealError> for HandSimulatorError {
+    fn from(value: DealError) -> Self { Self::Deal(value) }
+}
+impl From<BettingRoundError> for HandSimulatorError {
+    fn from(value: BettingRoundError) -> Self { Self::Betting(value) }
+}
+impl From<ShowdownError> for HandSimulatorError {
+    fn from(value: ShowdownError) -> Self { Self::Settlement(value) }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandEndReason { EveryoneFolded, Showdown }
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompletedHand {
+    pub reason: HandEndReason,
+    pub settlement: ShowdownResult,
+    pub final_stacks_bb: Vec<f64>,
+    pub board: Vec<crate::card::Card>,
+}
+
+/// Drives one complete No-Limit Texas Hold'em hand. The deal is generated
+/// once from a reproducible seed; only the board appropriate to the current
+/// street is exposed. Betting, street transitions and settlement share the
+/// same player contribution records.
+#[derive(Debug, Clone)]
+pub struct HandSimulator {
+    config: NlheConfig,
+    button: usize,
+    deal: HoldemDeal,
+    players: Vec<PublicPlayerState>,
+    street: Street,
+    board_count: usize,
+    round: Option<BettingRoundState>,
+    completed: Option<CompletedHand>,
+}
+
+impl HandSimulator {
+    pub fn new(config: NlheConfig, button: usize, seed: u64) -> Result<Self, HandSimulatorError> {
+        let initialized = initialize_hand(config, button)?;
+        let deal = deal_holdem(config.player_count, seed)?;
+        let mut simulator = Self {
+            config,
+            button,
+            deal,
+            players: initialized.players,
+            street: Street::Preflop,
+            board_count: 0,
+            round: None,
+            completed: None,
+        };
+        if let Some(first) = initialized.positions.preflop_first_to_act {
+            simulator.round = Some(BettingRoundState::new(
+                simulator.players.clone(), button, first, initialized.pot_bb,
+                initialized.current_bet_bb, initialized.min_raise_increment_bb,
+            )?);
+        } else {
+            simulator.runout_and_settle()?;
+        }
+        Ok(simulator)
+    }
+
+    pub fn street(&self) -> Street { self.street }
+    pub fn board(&self) -> &[crate::card::Card] { &self.deal.board[..self.board_count] }
+    pub fn players(&self) -> &[PublicPlayerState] { &self.players }
+    pub fn current_actor(&self) -> Option<usize> {
+        self.round.as_ref().and_then(BettingRoundState::current_player)
+    }
+    pub fn is_complete(&self) -> bool { self.completed.is_some() }
+    pub fn result(&self) -> Option<&CompletedHand> { self.completed.as_ref() }
+
+    pub fn legal_actions(&self) -> Result<Vec<PlayerAction>, HandSimulatorError> {
+        if self.completed.is_some() { return Err(HandSimulatorError::HandAlreadyComplete); }
+        Ok(self.round.as_ref().ok_or(HandSimulatorError::HandAlreadyComplete)?.legal_actions()?)
+    }
+
+    pub fn apply_action(&mut self, actor: usize, action: PlayerAction) -> Result<(), HandSimulatorError> {
+        if self.completed.is_some() { return Err(HandSimulatorError::HandAlreadyComplete); }
+        let round = self.round.as_mut().ok_or(HandSimulatorError::HandAlreadyComplete)?;
+        round.apply_action(actor, action)?;
+        self.players = round.players().to_vec();
+        if round.is_complete() {
+            self.finish_or_advance()?;
+        }
+        Ok(())
+    }
+
+    fn finish_or_advance(&mut self) -> Result<(), HandSimulatorError> {
+        let active = self.players.iter().filter(|p| !p.folded).count();
+        if active == 1 {
+            let result = settle_fold(
+                &self.players, self.config.rake_fraction, self.config.rake_cap_bb,
+                self.board_count >= 3,
+            )?;
+            self.finish(HandEndReason::EveryoneFolded, result);
+            return Ok(());
+        }
+        if self.street == Street::River {
+            self.settle_at_showdown()?;
+            return Ok(());
+        }
+
+        let actionable = self.players.iter().filter(|p| !p.folded && !p.all_in).count();
+        if actionable < 2 {
+            self.runout_and_settle()?;
+            return Ok(());
+        }
+
+        self.reveal_next_street();
+        let first = self.next_actionable_after_button()
+            .ok_or(HandSimulatorError::Betting(BettingRoundError::NoActionAvailable))?;
+        self.round = Some(BettingRoundState::new(
+            self.players.clone(), self.button, first,
+            self.players.iter().map(|p| p.total_committed_bb).sum(),
+            0.0, self.config.big_blind_bb,
+        )?);
+        Ok(())
+    }
+
+    fn next_actionable_after_button(&self) -> Option<usize> {
+        let count = self.players.len();
+        (1..=count).map(|offset| (self.button + offset) % count)
+            .find(|&i| !self.players[i].folded && !self.players[i].all_in)
+    }
+
+    fn reveal_next_street(&mut self) {
+        self.board_count = match self.street {
+            Street::Preflop => 3,
+            Street::Flop => 4,
+            Street::Turn => 5,
+            Street::River => 5,
+        };
+        self.street = match self.board_count {
+            3 => Street::Flop,
+            4 => Street::Turn,
+            _ => Street::River,
+        };
+    }
+
+    fn runout_and_settle(&mut self) -> Result<(), HandSimulatorError> {
+        while self.street != Street::River {
+            self.reveal_next_street();
+        }
+        self.settle_at_showdown()
+    }
+
+    fn settle_at_showdown(&mut self) -> Result<(), HandSimulatorError> {
+        let result = settle_showdown(
+            &self.players, &self.deal.hole_cards, &self.deal.board,
+            self.config.rake_fraction, self.config.rake_cap_bb,
+        )?;
+        self.finish(HandEndReason::Showdown, result);
+        Ok(())
+    }
+
+    fn finish(&mut self, reason: HandEndReason, settlement: ShowdownResult) {
+        let final_stacks_bb = self.players.iter().zip(settlement.utilities.iter())
+            .map(|(player, utility)| player.stack_bb + utility)
+            .collect();
+        self.completed = Some(CompletedHand {
+            reason, settlement, final_stacks_bb, board: self.deal.board.to_vec(),
+        });
+        self.round = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preflop_fold_finishes_without_rake_and_preserves_chip_total() {
+        let mut config = NlheConfig::six_max_default();
+        config.rake_fraction = 0.03;
+        let mut hand = HandSimulator::new(config, 0, 41).unwrap();
+        let actor = hand.current_actor().unwrap();
+        hand.apply_action(actor, PlayerAction::Fold).unwrap();
+        assert!(hand.is_complete());
+        let result = hand.result().unwrap();
+        assert_eq!(result.reason, HandEndReason::EveryoneFolded);
+        assert_eq!(result.settlement.rake_bb, 0.0);
+        let total: f64 = result.final_stacks_bb.iter().sum();
+        assert!((total - 600.0).abs() < 1e-8);
+    }
+
+    #[test]
+    fn all_players_call_preflop_then_check_to_river() {
+        let config = NlheConfig::six_max_default();
+        let mut hand = HandSimulator::new(config, 0, 20261223).unwrap();
+        while !hand.is_complete() {
+            let actor = hand.current_actor().unwrap();
+            let actions = hand.legal_actions().unwrap();
+            let action = if actions.contains(&PlayerAction::Call) {
+                PlayerAction::Call
+            } else if actions.contains(&PlayerAction::Check) {
+                PlayerAction::Check
+            } else {
+                PlayerAction::Fold
+            };
+            hand.apply_action(actor, action).unwrap();
+        }
+        let result = hand.result().unwrap();
+        assert_eq!(result.reason, HandEndReason::Showdown);
+        assert_eq!(result.board.len(), 5);
+        assert!((result.final_stacks_bb.iter().sum::<f64>() + result.settlement.rake_bb - 600.0).abs() < 1e-7);
+    }
+
+    #[test]
+    fn repeated_seed_produces_identical_complete_deal() {
+        let config = NlheConfig::six_max_default();
+        let a = HandSimulator::new(config, 2, 987654).unwrap();
+        let b = HandSimulator::new(config, 2, 987654).unwrap();
+        assert_eq!(a.deal, b.deal);
+        assert_eq!(a.players, b.players);
+    }
+
+    #[test]
+    fn short_stack_all_in_call_runs_board_out_automatically() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.starting_stack_bb = 2.0;
+        config.rake_fraction = 0.0;
+        let mut hand = HandSimulator::new(config, 0, 99).unwrap();
+        while !hand.is_complete() {
+            let actor = hand.current_actor().unwrap();
+            let actions = hand.legal_actions().unwrap();
+            let action = if actions.contains(&PlayerAction::Call) { PlayerAction::Call }
+                else if actions.contains(&PlayerAction::AllIn) { PlayerAction::AllIn }
+                else if actions.contains(&PlayerAction::Check) { PlayerAction::Check }
+                else { PlayerAction::Fold };
+            hand.apply_action(actor, action).unwrap();
+        }
+        assert_eq!(hand.result().unwrap().reason, HandEndReason::Showdown);
+        assert_eq!(hand.result().unwrap().board.len(), 5);
+    }
+}
