@@ -3932,7 +3932,7 @@ mod tests {
         assert!(max_regret_abs.is_finite() && max_regret_abs > 0.0);
         assert!(max_regret_delta.is_finite());
         println!(
-            "HU 100BB 50-iteration stability diagnostic: {:.3} s, visited={}, accumulated_updates={}, skipped={}, final_information_sets={}, updated_common_40_to_50={}, new_sets={}, repeated_update_estimate={}, updates_per_information_set={:.6}, max_delta={:.12e}, mean_delta={:.12e}, max_regret_abs={:.12e}, max_regret_delta={:.12e}",
+            "HU 100BB exact-abstraction revisit diagnostic: {:.3} s, visited={}, accumulated_updates={}, skipped={}, final_information_sets={}, updated_common_40_to_50={}, new_sets={}, repeated_update_estimate={}, updates_per_information_set={:.6}, max_strategy_delta={:.12e}, mean_strategy_delta={:.12e}, max_regret_abs={:.12e}, max_regret_delta={:.12e}",
             started.elapsed().as_secs_f64(),
             visited,
             accumulated,
