@@ -423,6 +423,11 @@ pub trait NlheInformationSetAbstraction {
     fn private_hand_bucket_is_exact_combo_index(&self) -> bool {
         false
     }
+    /// Enumerate concrete unordered hole-card combos represented by a private
+    /// bucket. None means the abstraction cannot provide an exact preimage.
+    fn private_hand_combos_for_bucket(&self, _bucket: u32) -> Option<Vec<[Card; 2]>> {
+        None
+    }
     fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32;
     /// True when public_state_bucket is the collision-free exact board key.
     fn public_board_bucket_is_exact(&self) -> bool {
@@ -557,9 +562,59 @@ impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
 
     fn private_hand_bucket_is_exact_combo_index(&self) -> bool { true }
 
+    fn private_hand_combos_for_bucket(&self, bucket: u32) -> Option<Vec<[Card; 2]>> {
+        exact_private_hand_from_bucket(bucket).map(|hand| vec![hand])
+    }
+
     fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
         exact_public_board_bucket(&observation.public_state().board)
             .expect("validated Hold'em board")
+    }
+
+    fn public_board_bucket_is_exact(&self) -> bool { true }
+
+    fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64 {
+        self.inner.betting_history_bucket(observation)
+    }
+
+    fn preflop_first_actor_information_set_is_root_only(&self) -> bool {
+        self.inner.preflop_first_actor_information_set_is_root_only()
+    }
+
+    fn preflop_private_hand_bucket_is_order_invariant(&self) -> bool { true }
+
+    fn preflop_heads_up_second_actor_information_set_is_unique(&self) -> bool {
+        self.inner.preflop_heads_up_second_actor_information_set_is_unique()
+    }
+}
+
+/// Heads-up abstraction that merges the 1,326 concrete hole-card combos
+/// into the standard 169 preflop rank/suit classes while retaining an exact
+/// public-board key. Inclusion correction can enumerate each class preimage.
+pub struct HeadsUpHandClassAbstraction<A> {
+    inner: A,
+}
+
+impl<A> HeadsUpHandClassAbstraction<A> {
+    pub fn new(inner: A) -> Self { Self { inner } }
+    pub fn inner(&self) -> &A { &self.inner }
+    pub fn into_inner(self) -> A { self.inner }
+}
+
+impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
+    for HeadsUpHandClassAbstraction<A>
+{
+    fn private_hand_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+        preflop_hand_class_bucket(observation.hole_cards())
+            .expect("validated Hold'em hole cards")
+    }
+
+    fn private_hand_combos_for_bucket(&self, bucket: u32) -> Option<Vec<[Card; 2]>> {
+        preflop_hand_class_combos(bucket)
+    }
+
+    fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+        exact_public_board_bucket(observation.board()).expect("validated Hold'em board")
     }
 
     fn public_board_bucket_is_exact(&self) -> bool { true }
@@ -766,6 +821,32 @@ mod tests {
         assert!(view.actions().contains(&PlayerAction::Fold));
         assert!(view.actions().contains(&PlayerAction::Call));
         assert!(view.action_count() > 0);
+    }
+
+    #[test]
+    fn heads_up_hand_class_abstraction_uses_bucket_and_exact_preimage() {
+        let ace_spades = exact_card_from_id(48 + 3).unwrap();
+        let ace_hearts = exact_card_from_id(48 + 2).unwrap();
+        let king_spades = exact_card_from_id(44 + 3).unwrap();
+        let king_hearts = exact_card_from_id(44 + 2).unwrap();
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        let (game, state) = NlheMccfrGame::new(
+            config, 0, &[],
+            HeadsUpHandClassAbstraction::new(AllHandsSameBucket),
+        ).unwrap();
+        let mut dealt = state.clone();
+        for card in [ace_spades, king_spades, ace_hearts, king_hearts] {
+            dealt = game.draw_specific_card(&dealt, card).unwrap();
+        }
+        let view = game.decision_view(&dealt).unwrap();
+        let bucket = preflop_hand_class_bucket([ace_spades, ace_hearts]).unwrap();
+        assert_eq!(view.information_set.private_hand_bucket, bucket);
+        let combos = game.abstraction.private_hand_combos_for_bucket(bucket).unwrap();
+        assert_eq!(combos.len(), 4);
+        assert!(combos.contains(&[ace_spades, ace_hearts])
+            || combos.contains(&[ace_hearts, ace_spades]));
+        assert!(game.abstraction.public_board_bucket_is_exact());
     }
 
     #[test]
