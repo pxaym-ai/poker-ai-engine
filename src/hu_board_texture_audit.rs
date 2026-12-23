@@ -49,7 +49,7 @@ mod tests {
     fn audit_river_collision_examples(deck: &[Card], examples: &[([Card; 5], [Card; 5])]) {
         let mut compared = 0_usize;
         let mut strategic_differences = 0_usize;
-        for (left, right) in examples.iter().take(12) {
+        for (left, right) in examples.iter() {
             let mut available = Vec::with_capacity(42);
             for card in deck {
                 if !left.contains(card) && !right.contains(card) {
@@ -76,7 +76,7 @@ mod tests {
         }
         println!(
             "HU river collision evaluator sample: board_pairs={}, legal_hole_comparisons={compared}, pairs_with_different_hand_values={strategic_differences}",
-            examples.len().min(12)
+            examples.len()
         );
         assert!(compared > 0);
         assert!(strategic_differences > 0,
@@ -163,7 +163,7 @@ mod tests {
                                 if previous.signature != signature && !previous.collided {
                                     previous.collided = true;
                                     collision_families += 1;
-                                    if examples.len() < 12 {
+                                    if examples.len() < 512 {
                                         examples.push((previous.board, board));
                                     }
                                 }
