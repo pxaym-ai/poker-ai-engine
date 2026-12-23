@@ -5356,19 +5356,23 @@ mod tests {
             seed: u64,
             trained_player: Option<usize>,
             opponent_style: EvalOpponentStyle,
-        ) -> ([f64; 2], [u64; 4], [u64; 4]) {
+            trained_keys: &std::collections::HashSet<crate::information_set::InformationSetKey>,
+        ) -> ([f64; 2], [u64; 4], [u64; 4], [u64; 4]) {
             let game = solver.game();
             let mut state = solver.root_state().clone();
             let mut chance_rng = EvalRng::seeded(seed ^ 0xA11C_E5EED);
             let mut action_rng = EvalRng::seeded(seed ^ 0x5EED_1234);
             let mut covered = [0_u64; 4];
             let mut missing = [0_u64; 4];
+            // Miss diagnostics: exact key, plus nearest-key matches after
+            // relaxing one information-set dimension at a time.
+            let mut miss_dimensions = [0_u64; 4];
             loop {
                 match game.node(&state).unwrap() {
                     LazyMccfrNode::Terminal { utilities } => {
                         assert_eq!(utilities.len(), 2);
                         assert!(utilities.iter().all(|value| value.is_finite()));
-                        return ([utilities[0], utilities[1]], covered, missing);
+                        return ([utilities[0], utilities[1]], covered, missing, miss_dimensions);
                     }
                     LazyMccfrNode::Chance => {
                         state = game.sample_chance(&state, chance_rng.next_f64()).unwrap().0;
@@ -5409,6 +5413,25 @@ mod tests {
                                 }
                                 None => {
                                     missing[street_index] += 1;
+                                    let key = game.decision_view(&state).unwrap().information_set;
+                                    let same_base = trained_keys.iter().filter(|candidate|
+                                        candidate.player == key.player && candidate.street == key.street
+                                    );
+                                    let mut relaxed = [false; 4];
+                                    for candidate in same_base {
+                                        relaxed[0] |= candidate.private_hand_bucket == key.private_hand_bucket
+                                            && candidate.public_state_bucket == key.public_state_bucket
+                                            && candidate.betting_history_id == key.betting_history_id;
+                                        relaxed[1] |= candidate.private_hand_bucket == key.private_hand_bucket
+                                            && candidate.betting_history_id == key.betting_history_id;
+                                        relaxed[2] |= candidate.public_state_bucket == key.public_state_bucket
+                                            && candidate.betting_history_id == key.betting_history_id;
+                                        relaxed[3] |= candidate.private_hand_bucket == key.private_hand_bucket
+                                            && candidate.public_state_bucket == key.public_state_bucket;
+                                    }
+                                    for index in 0..4 {
+                                        if relaxed[index] { miss_dimensions[index] += 1; }
+                                    }
                                     (action_rng.next_f64() * view.action_count() as f64)
                                         as usize % view.action_count()
                                 }
@@ -5457,14 +5480,17 @@ mod tests {
                 std::array::from_fn(|_| Vec::with_capacity(EVALUATION_HANDS as usize));
             let mut policy_covered = [[0_u64; 4]; 2];
             let mut policy_missing = [[0_u64; 4]; 2];
+            let mut miss_dimensions = [[0_u64; 4]; 2];
+            let trained_keys: std::collections::HashSet<_> = solver.store()
+                .accumulated_average_strategy_snapshot().unwrap().keys().copied().collect();
 
             for seed in 1..=EVALUATION_HANDS {
                 for trained_player in 0..2 {
-                    let (trained_utilities, covered, missing) =
-                        play_evaluation_hand(&solver, seed, Some(trained_player), style);
+                    let (trained_utilities, covered, missing, miss_detail) =
+                        play_evaluation_hand(&solver, seed, Some(trained_player), style, &trained_keys);
                     // Paired baseline: the same deterministic profile plays both seats.
-                    let (baseline_utilities, _, _) =
-                        play_evaluation_hand(&solver, seed, None, style);
+                    let (baseline_utilities, _, _, _) =
+                        play_evaluation_hand(&solver, seed, None, style, &trained_keys);
                     trained_values[trained_player].push(trained_utilities[trained_player]);
                     baseline_values[trained_player].push(baseline_utilities[trained_player]);
                     paired_differences[trained_player].push(
@@ -5473,6 +5499,7 @@ mod tests {
                     for street in 0..4 {
                         policy_covered[trained_player][street] += covered[street];
                         policy_missing[trained_player][street] += missing[street];
+                        miss_dimensions[trained_player][street] += miss_detail[street];
                     }
                 }
             }
@@ -5497,10 +5524,11 @@ mod tests {
                 }).collect();
                 assert!(covered > 0, "trained policy must be queried for {style_name}");
                 println!(
-                    "HU 100BB opponent-profile evaluation, style={style_name}, player={}, paired_hands={EVALUATION_HANDS}: trained={trained_mean:.4} BB +/- {trained_ci:.4}, profile_mirror_baseline={baseline_mean:.4} BB +/- {baseline_ci:.4}, paired_delta={difference_mean:.4} BB +/- {difference_ci:.4}, policy_coverage={coverage:.2}% ({covered}/{queries}), by_street=[preflop {}, flop {}, turn {}, river {}]",
+                    "HU 100BB opponent-profile evaluation, style={style_name}, player={}, paired_hands={EVALUATION_HANDS}: trained={trained_mean:.4} BB +/- {trained_ci:.4}, profile_mirror_baseline={baseline_mean:.4} BB +/- {baseline_ci:.4}, paired_delta={difference_mean:.4} BB +/- {difference_ci:.4}, policy_coverage={coverage:.2}% ({covered}/{queries}), by_street=[preflop {}, flop {}, turn {}, river {}], miss_relaxed_key_matches={:?}",
                     player,
                     street_coverage[0], street_coverage[1],
                     street_coverage[2], street_coverage[3],
+                    miss_dimensions[player],
                 );
             }
         }
