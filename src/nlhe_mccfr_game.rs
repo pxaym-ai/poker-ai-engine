@@ -2961,6 +2961,42 @@ mod tests {
         assert!(policy.iter().all(|entry| legal.actions().contains(&entry.action)));
     }
 
+    /// Diagnostic only: this deliberately uses a coarse test abstraction to
+    /// measure the real 100BB HU traversal cost and report average-policy skips.
+    /// It is not a strategy-quality benchmark or an exploitability measurement.
+    #[test]
+    #[ignore]
+    fn benchmark_heads_up_100bb_mccfr_iteration() {
+        use std::time::Instant;
+
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.starting_stack_bb = 100.0;
+        config.ante_bb = 0.0;
+        config.rake_fraction = 0.03;
+        config.rake_cap_bb = None;
+
+        let mut solver = NlheHeadsUpSolver::new(
+            config, 0, &[], AllHandsSameBucket, 0x100_BB,
+        ).unwrap();
+        let started = Instant::now();
+        let stats = solver.step().unwrap();
+        let elapsed = started.elapsed();
+
+        assert_eq!(stats.iteration, 1);
+        assert!(stats.visited_states > 0);
+        assert!(stats.updated_information_sets > 0);
+        assert!(!solver.store().is_empty());
+        println!(
+            "HU 100BB MCCFR diagnostic: {:.3} ms, visited={}, updated={}, average_accumulated={}, average_skipped={}",
+            elapsed.as_secs_f64() * 1000.0,
+            stats.visited_states,
+            stats.updated_information_sets,
+            stats.average_strategy_accumulated_information_sets,
+            stats.average_strategy_skipped_information_sets,
+        );
+    }
+
     #[test]
     fn heads_up_solver_facade_rejects_multiway_configuration() {
         let error = NlheHeadsUpSolver::new(
