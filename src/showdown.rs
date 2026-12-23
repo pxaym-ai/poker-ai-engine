@@ -24,6 +24,9 @@ pub enum ShowdownError {
     InvalidRake,
     InvalidFoldState,
     InvalidContribution,
+    InvalidButton,
+    InvalidChipUnit,
+    ContributionNotAligned,
     Evaluation(EvalError),
     SidePot(SidePotError),
 }
@@ -35,11 +38,9 @@ impl From<SidePotError> for ShowdownError {
     fn from(error: SidePotError) -> Self { Self::SidePot(error) }
 }
 
-/// Settle a completed five-card-board showdown.
-///
-/// A unique unmatched top contribution is returned before side pots are built.
-/// Rake is deducted proportionally from all pots, subject to the optional cap.
-/// Returned utilities are net of each player's total hand contribution.
+/// Backwards-compatible settlement entry point. Uses a very fine chip unit so
+/// legacy callers retain fractional-BB behavior; production hand simulation
+/// calls `settle_showdown_with_rules` with the room's actual chip unit.
 pub fn settle_showdown(
     players: &[PublicPlayerState],
     hole_cards: &[[Card; 2]],
@@ -47,8 +48,31 @@ pub fn settle_showdown(
     rake_fraction: f64,
     rake_cap_bb: Option<f64>,
 ) -> Result<ShowdownResult, ShowdownError> {
+    settle_showdown_with_rules(
+        players, hole_cards, board, rake_fraction, rake_cap_bb, 0, 1e-12,
+    )
+}
+
+/// Settle a showdown using the table's button and minimum transferable chip.
+/// Rake is rounded down to a whole chip unit. When a pot is tied, indivisible
+/// chips go clockwise starting with the first winner left of the button.
+pub fn settle_showdown_with_rules(
+    players: &[PublicPlayerState],
+    hole_cards: &[[Card; 2]],
+    board: &[Card],
+    rake_fraction: f64,
+    rake_cap_bb: Option<f64>,
+    button: usize,
+    chip_unit_bb: f64,
+) -> Result<ShowdownResult, ShowdownError> {
     if !(2..=9).contains(&players.len()) {
         return Err(ShowdownError::InvalidPlayerCount);
+    }
+    if button >= players.len() {
+        return Err(ShowdownError::InvalidButton);
+    }
+    if !chip_unit_bb.is_finite() || chip_unit_bb <= 0.0 {
+        return Err(ShowdownError::InvalidChipUnit);
     }
     if hole_cards.len() != players.len() {
         return Err(ShowdownError::InvalidHoleCardCount);
@@ -72,10 +96,15 @@ pub fn settle_showdown(
         if !player.total_committed_bb.is_finite() || player.total_committed_bb < 0.0 {
             return Err(ShowdownError::InvalidContribution);
         }
+        let units = player.total_committed_bb / chip_unit_bb;
+        if !units.is_finite() || units > u64::MAX as f64
+            || (units - units.round()).abs() > 1e-7_f64.max(units.abs() * 1e-10)
+        {
+            return Err(ShowdownError::ContributionNotAligned);
+        }
     }
 
-    // Return a uniquely unmatched top layer. This prevents it being treated
-    // as a contestable side pot when no opponent matched that contribution.
+    // Refund the unique unmatched top contribution before constructing pots.
     let mut adjusted = players.to_vec();
     let mut refunds = vec![0.0; players.len()];
     let mut levels: Vec<f64> = players.iter()
@@ -97,11 +126,59 @@ pub fn settle_showdown(
 
     let pots = calculate_side_pots(&adjusted)?;
     let total_pot_bb: f64 = pots.iter().map(|pot| pot.amount_bb).sum();
+    if !total_pot_bb.is_finite() {
+        return Err(ShowdownError::InvalidContribution);
+    }
+
+    // Round the hand's rake down once, then distribute integer rake units
+    // across pots by largest remainder so each pot remains chip-aligned.
     let requested_rake = total_pot_bb * rake_fraction;
-    let rake_bb = rake_cap_bb.map_or(requested_rake, |cap| requested_rake.min(cap));
+    let capped_rake = rake_cap_bb.map_or(requested_rake, |cap| requested_rake.min(cap));
+    let rake_units_f = (capped_rake / chip_unit_bb).floor();
+    if !rake_units_f.is_finite() || rake_units_f < 0.0 || rake_units_f > u64::MAX as f64 {
+        return Err(ShowdownError::InvalidRake);
+    }
+    let total_rake_units = rake_units_f as u64;
+    let pot_units: Vec<u64> = pots.iter().map(|pot| {
+        let units = pot.amount_bb / chip_unit_bb;
+        if !units.is_finite() || units < 0.0 || units > u64::MAX as f64
+            || (units - units.round()).abs() > 1e-7_f64.max(units.abs() * 1e-10)
+        {
+            None
+        } else {
+            Some(units.round() as u64)
+        }
+    }).collect::<Option<Vec<_>>>().ok_or(ShowdownError::ContributionNotAligned)?;
+
+    let mut rake_by_pot = vec![0_u64; pots.len()];
+    let mut remainders = Vec::with_capacity(pots.len());
+    let mut allocated = 0_u64;
+    if total_pot_bb > 0.0 && total_rake_units > 0 {
+        for (index, units) in pot_units.iter().enumerate() {
+            let exact = total_rake_units as f64 * *units as f64
+                / pot_units.iter().map(|value| *value as f64).sum::<f64>();
+            let base = (exact.floor() as u64).min(*units);
+            rake_by_pot[index] = base;
+            allocated += base;
+            remainders.push((index, exact - base as f64));
+        }
+        remainders.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let mut left = total_rake_units.saturating_sub(allocated);
+        for (index, _) in remainders {
+            if left == 0 { break; }
+            if rake_by_pot[index] < pot_units[index] {
+                rake_by_pot[index] += 1;
+                left -= 1;
+            }
+        }
+        if left != 0 {
+            return Err(ShowdownError::InvalidRake);
+        }
+    }
+    let rake_bb = total_rake_units as f64 * chip_unit_bb;
 
     let mut payouts = refunds.clone();
-    for pot in &pots {
+    for (pot_index, pot) in pots.iter().enumerate() {
         let mut best: Option<HandValue> = None;
         let mut winners = Vec::new();
         for &player_index in &pot.eligible_players {
@@ -127,12 +204,15 @@ pub fn settle_showdown(
         if winners.is_empty() {
             return Err(ShowdownError::SidePot(SidePotError::NoEligiblePlayerForPot));
         }
-        let pot_rake = if total_pot_bb > 0.0 {
-            rake_bb * pot.amount_bb / total_pot_bb
-        } else { 0.0 };
-        let share = (pot.amount_bb - pot_rake) / winners.len() as f64;
-        for winner in winners {
-            payouts[winner] += share;
+
+        // Winner order is clockwise from the seat immediately left of button.
+        winners.sort_by_key(|index| (*index + players.len() - ((button + 1) % players.len())) % players.len());
+        let net_units = pot_units[pot_index] - rake_by_pot[pot_index];
+        let base_share = net_units / winners.len() as u64;
+        let odd_units = (net_units % winners.len() as u64) as usize;
+        for (winner_order, winner) in winners.into_iter().enumerate() {
+            let awarded_units = base_share + u64::from(winner_order < odd_units);
+            payouts[winner] += awarded_units as f64 * chip_unit_bb;
         }
     }
 
@@ -146,7 +226,6 @@ pub fn settle_showdown(
         rake_bb,
     })
 }
-
 
 /// Settle a hand that ends because every player except one has folded.
 ///
