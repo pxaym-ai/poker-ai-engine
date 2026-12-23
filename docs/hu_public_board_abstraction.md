@@ -48,6 +48,20 @@ The test-only river census enumerates all **51,979,200** legal five-card public 
 
 This proves the candidate key is lossy in a poker-relevant hand-value sense. It does **not** quantify how often decisions differ, establish equity equivalence, or validate an information-set abstraction. The coarse key remains rejected for solver use.
 
+## Stage D implementation: exact deal factors and blocker-aware orbit weighting
+
+The inclusion estimator now exposes two small probability factors independently of traversal:
+
+- A specified pair of unordered hole-card hands assigned to two specified players has probability
+  `4 / (n (n-1) (n-2) (n-3))` under sequential four-card dealing.
+- A specified public runout has probability `1 / C(m,3)` on the flop, with ordered turn and river factors applied on later streets. Burn-card identities are marginalized, while flop order is not distinguished and turn/river order is preserved.
+
+Both formulas were checked against explicit small-deck enumerations. The tests enumerate ordered private-card deals and explicit burn-plus-board sequences for flop, turn, and river, rather than comparing two copies of the same closed-form expression.
+
+The existing orbit shortcut is permitted only when the available-card set is invariant under every global suit permutation. When known-card blockers make the remaining deck asymmetric, the estimator must enumerate each legal concrete joint preimage instead of multiplying one representative by its orbit size. A symmetric-deck preimage-sum regression already checks the shortcut; a companion asymmetric-blocker regression is now being added to compare the estimator against the sum of exact-board events.
+
+Validation of the probability-factor extraction on commit `7892e0285b4df4ae898366fab6e8e20f071644c2`: GitHub Actions run [51279604187](https://github.com/pxaym-ai/poker-ai-engine/actions/runs/51279604187), **272 passed, 0 failed, 4 ignored**, and Release build passed. The blocker-specific companion test is a subsequent change and is not covered by that run yet.
+
 ## Proposed staged work
 
 ### Stage A — characterize the baseline (completed)
@@ -67,8 +81,8 @@ This proves the candidate key is lossy in a poker-relevant hand-value sense. It 
 ### Stage D — exact preimage and estimator design (next)
 - Only design preimages for a new candidate that survives strategic collision screening.
 - Define enumerable joint preimages over abstract public keys, private hands, and ordered boards, excluding card collisions.
-- Derive probability mass from the actual chance-deal process and existing opponent-action union logic.
-- Prove/test that every concrete preimage contributes exactly once. If direct enumeration is too large, derive an exact factorization or orbit reduction before implementation.
+- Derive probability mass from the actual chance-deal process and existing opponent-action union logic. The HU unordered-hand and public-board factors are now extracted and independently enumerated on small decks.
+- Prove/test that every concrete preimage contributes exactly once, including when known-card blockers break suit symmetry. The symmetric-deck orbit path has a preimage-sum regression; the asymmetric-blocker companion is in progress. If direct enumeration is too large, derive an exact factorization or orbit reduction before implementation.
 
 ### Stage E — controlled solver experiment (not started)
 - Add any surviving candidate behind an explicit experimental type; never change defaults.
