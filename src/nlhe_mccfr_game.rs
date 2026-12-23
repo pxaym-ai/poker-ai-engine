@@ -2235,7 +2235,28 @@ mod tests {
                 return apply_checks(state, 1);
             }
             state = apply_checks(state, 2);
-            state = game.deal_next_target_street(&state, board).unwrap();
+            assert!(
+                state.betting.is_complete(),
+                "river transition entered with incomplete betting round: current_player={:?}, board_len={}, available_cards={}",
+                state.betting.current_player(),
+                state.deal.board().len(),
+                state.deal.available_cards().len(),
+            );
+            assert_eq!(
+                state.deal.phase(),
+                NlheDealPhase::River,
+                "river transition entered in wrong deal phase"
+            );
+            assert_eq!(board.len(), 5, "river preimage must contain five board cards");
+            assert!(
+                state.deal.available_cards().iter().any(|card| !board.contains(card)),
+                "no legal burn card remains before river"
+            );
+            state = game.deal_next_target_street(&state, board)
+                .unwrap_or_else(|error| panic!(
+                    "river deal failed after preconditions passed: error={error:?}, board={board:?}, available_cards={:?}",
+                    state.deal.available_cards()
+                ));
             apply_checks(state, 1)
         }
 
@@ -3497,7 +3518,6 @@ mod tests {
         response_action_maps: [[usize; 3]; 2],
         target_actions: [usize; 2],
     }
-
     impl LazyMccfrGame for RealNlheSiblingReuseTraversal<'_> {
         type State = SiblingTraversalState;
 
@@ -5497,7 +5517,6 @@ mod tests {
             "rank/suit postflop average strategies must remain finite, nonnegative, and normalized"
         );
     }
-
     /// Controlled diagnostic comparing the existing suit-isomorphic abstraction
     /// with the experimental rank/suit abstraction under identical HU training
     /// budgets and seeds. Counts are accumulated information sets, not
