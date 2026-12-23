@@ -22,7 +22,25 @@ fn proportional_rake_units(pot_units: u64, fraction: f64) -> u64 {
         (((1_u64 << 52) | fraction_bits) as u128, (1075 - exponent) as u32)
     };
     let product = pot_units as u128 * mantissa;
-    if denominator_shift >= 128 { 0 } else { (product >> denominator_shift) as u64 }
+    if denominator_shift >= 128 {
+        return 0;
+    }
+
+    let quotient = product >> denominator_shift;
+    let remainder = product - (quotient << denominator_shift);
+    let denominator = 1_u128 << denominator_shift;
+
+    // The configured fraction is supplied as a decimal-looking f64 (for
+    // example 0.03). Its binary representation can sit a fraction of an
+    // ulp below an exact chip boundary, making strict rational floor charge
+    // one chip too little (100 * 0.03 becoming 2). Treat only that tiny
+    // representation error as the boundary; genuine fractional chips still
+    // round down.
+    let remainder_ratio = remainder as f64 / denominator as f64;
+    let boundary_tolerance = 4.0 * f64::EPSILON;
+    let rounded_up = remainder_ratio >= 1.0 - boundary_tolerance;
+    let units = quotient + u128::from(rounded_up);
+    units.min(u64::MAX as u128) as u64
 }
 
 /// A rake cap may be specified between chip boundaries; only whole chips
@@ -395,9 +413,10 @@ mod tests {
 
     #[test]
     fn proportional_rake_uses_integer_chip_units_at_decimal_boundaries() {
-        // 0.1 as f64 is not an exact decimal. The chip-domain result must
-        // nevertheless be derived from its exact binary value, not a second
-        // rounded BB multiplication/division.
+        // Decimal-looking fractions such as 0.1 and 0.03 can sit just below
+        // an exact chip boundary in binary64. The conversion must avoid
+        // losing a whole chip to that representation error while retaining
+        // floor semantics for genuinely fractional-chip results.
         assert_eq!(proportional_rake_units(10, 0.1), 1);
         assert_eq!(proportional_rake_units(100, 0.03), 3);
         assert_eq!(proportional_rake_units(7, 0.0), 0);
