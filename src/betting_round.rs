@@ -36,6 +36,7 @@ pub struct BettingRoundState {
     min_raise_increment_bb: f64,
     pending: Vec<bool>,
     raise_rights: Vec<bool>,
+    last_action_bet_bb: Vec<f64>,
 }
 
 impl BettingRoundState {
@@ -91,6 +92,7 @@ impl BettingRoundState {
             .map(|player| !player.folded && !player.all_in)
             .collect();
         let raise_rights = pending.clone();
+        let last_action_bet_bb = vec![current_bet_bb; players.len()];
 
         Ok(Self {
             players,
@@ -101,6 +103,7 @@ impl BettingRoundState {
             min_raise_increment_bb,
             pending,
             raise_rights,
+            last_action_bet_bb,
         })
     }
 
@@ -252,6 +255,8 @@ impl BettingRoundState {
             }
         }
 
+        self.last_action_bet_bb[actor] = self.current_bet_bb;
+
         let increased_bet = self.current_bet_bb > previous_bet + EPSILON;
         if increased_bet {
             let raise_increment = self.current_bet_bb - previous_bet;
@@ -272,6 +277,15 @@ impl BettingRoundState {
                         && self.players[index].committed_this_street_bb + EPSILON < self.current_bet_bb
                     {
                         self.pending[index] = true;
+                        // Several short all-ins can cumulatively reach a full
+                        // raise. Reopen this player's raise right once the
+                        // increase since their last action reaches the full
+                        // raise increment, as required by NLHE rules.
+                        if self.current_bet_bb - self.last_action_bet_bb[index]
+                            + EPSILON >= self.min_raise_increment_bb
+                        {
+                            self.raise_rights[index] = true;
+                        }
                     }
                 }
             }
@@ -472,6 +486,25 @@ mod tests {
         let actions = round.legal_actions().unwrap();
         assert!(actions.contains(&PlayerAction::Call));
         assert!(!actions.iter().any(|a| matches!(a, PlayerAction::RaiseTo(_) | PlayerAction::AllIn)));
+    }
+
+
+    #[test]
+    fn cumulative_short_all_ins_reopen_raise_rights_after_full_raise_increment() {
+        let players = vec![
+            player(100.0, 0.0, false, false),
+            player(2.5, 0.0, false, false),
+            player(4.0, 0.0, false, false),
+            player(100.0, 0.0, false, false),
+        ];
+        let mut round = BettingRoundState::new(players, 0, 0, 0.0, 0.0, 2.0).unwrap();
+        round.apply_action(0, PlayerAction::BetTo(2.0)).unwrap();
+        round.apply_action(1, PlayerAction::AllIn).unwrap(); // to 2.5: +0.5
+        round.apply_action(2, PlayerAction::AllIn).unwrap(); // to 4.0: +1.5
+        round.apply_action(3, PlayerAction::Call).unwrap();
+        assert_eq!(round.current_player(), Some(0));
+        assert!(round.legal_actions().unwrap().iter()
+            .any(|action| matches!(action, PlayerAction::RaiseTo(_))));
     }
 
 }
