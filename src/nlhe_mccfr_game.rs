@@ -4159,14 +4159,14 @@ mod tests {
         let mut accumulated = 0_u64;
         let mut skipped = 0_u64;
         let mut visited = 0_u64;
-        for iteration in 1..=50 {
+        for iteration in 1..=100 {
             let stats = solver.step().unwrap();
             accumulated += stats.average_strategy_accumulated_information_sets;
             skipped += stats.average_strategy_skipped_information_sets;
             visited += stats.visited_states;
             assert!(stats.average_strategy_accumulated_information_sets > 0);
             assert_eq!(stats.average_strategy_skipped_information_sets, 0);
-            if iteration == 40 {
+            if iteration == 90 {
                 before = solver.store().accumulated_average_strategy_snapshot().unwrap();
                 strategy_sum_before = solver.store().strategy_sum_snapshot();
                 regret_before = solver.store().regret_sum_snapshot();
@@ -4218,7 +4218,7 @@ mod tests {
         assert!(max_regret_abs.is_finite() && max_regret_abs > 0.0);
         assert!(max_regret_delta.is_finite());
         println!(
-            "HU 100BB 169-class strategy revisit diagnostic: {:.3} s, visited={}, accumulated_updates={}, skipped={}, final_information_sets={}, updated_common_40_to_50={}, new_sets={}, repeated_update_estimate={}, updates_per_information_set={:.6}, max_strategy_delta={:.12e}, mean_strategy_delta={:.12e}, max_regret_abs={:.12e}, max_regret_delta={:.12e}",
+            "HU 100BB 169-class 100-iteration strategy revisit diagnostic: {:.3} s, visited={}, accumulated_updates={}, skipped={}, final_information_sets={}, updated_common_90_to_100={}, new_sets={}, repeated_update_estimate={}, updates_per_information_set={:.6}, max_strategy_delta={:.12e}, mean_strategy_delta={:.12e}, max_regret_abs={:.12e}, max_regret_delta={:.12e}",
             started.elapsed().as_secs_f64(),
             visited,
             accumulated,
