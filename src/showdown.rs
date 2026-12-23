@@ -6,6 +6,36 @@ use std::collections::HashSet;
 
 const EPSILON: f64 = 1e-9;
 
+/// Compute floor(pot_units * fraction) using the exact binary value of the
+/// configured f64 fraction. Multiplication in f64 can round across an integer
+/// boundary and silently charge one chip too many or too few.
+fn proportional_rake_units(pot_units: u64, fraction: f64) -> u64 {
+    if pot_units == 0 || fraction <= 0.0 { return 0; }
+    if fraction >= 1.0 { return pot_units; }
+
+    let bits = fraction.to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as i32;
+    let fraction_bits = bits & ((1_u64 << 52) - 1);
+    let (mantissa, denominator_shift) = if exponent == 0 {
+        (fraction_bits as u128, 1074_u32)
+    } else {
+        (((1_u64 << 52) | fraction_bits) as u128, (1075 - exponent) as u32)
+    };
+    let product = pot_units as u128 * mantissa;
+    if denominator_shift >= 128 { 0 } else { (product >> denominator_shift) as u64 }
+}
+
+/// A rake cap may be specified between chip boundaries; only whole chips
+/// below the cap can be collected.
+fn rake_cap_units(cap_bb: Option<f64>, chip_unit_bb: f64) -> Result<Option<u64>, ShowdownError> {
+    let Some(cap) = cap_bb else { return Ok(None); };
+    let units = (cap / chip_unit_bb).floor();
+    if !units.is_finite() || units < 0.0 || units > u64::MAX as f64 {
+        return Err(ShowdownError::InvalidRake);
+    }
+    Ok(Some(units as u64))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShowdownResult {
     /// Net chip utility for each seated player, in BB. Sum equals negative rake.
@@ -134,13 +164,6 @@ pub fn settle_showdown_with_rules(
 
     // Round the hand's rake down once, then distribute integer rake units
     // across pots by largest remainder so each pot remains chip-aligned.
-    let requested_rake = total_pot_bb * rake_fraction;
-    let capped_rake = rake_cap_bb.map_or(requested_rake, |cap| requested_rake.min(cap));
-    let rake_units_f = (capped_rake / chip_unit_bb).floor();
-    if !rake_units_f.is_finite() || rake_units_f < 0.0 || rake_units_f > u64::MAX as f64 {
-        return Err(ShowdownError::InvalidRake);
-    }
-    let total_rake_units = rake_units_f as u64;
     let pot_units: Vec<u64> = pots.iter().map(|pot| {
         let units = pot.amount_bb / chip_unit_bb;
         if !units.is_finite() || units < 0.0 || units > u64::MAX as f64
@@ -151,6 +174,15 @@ pub fn settle_showdown_with_rules(
             Some(units.round() as u64)
         }
     }).collect::<Option<Vec<_>>>().ok_or(ShowdownError::ContributionNotAligned)?;
+
+    let total_pot_units_u128: u128 = pot_units.iter().map(|units| *units as u128).sum();
+    if total_pot_units_u128 > u64::MAX as u128 {
+        return Err(ShowdownError::InvalidContribution);
+    }
+    let total_pot_units = total_pot_units_u128 as u64;
+    let proportional_units = proportional_rake_units(total_pot_units, rake_fraction);
+    let cap_units = rake_cap_units(rake_cap_bb, chip_unit_bb)?;
+    let total_rake_units = cap_units.map_or(proportional_units, |cap| proportional_units.min(cap));
 
     let mut rake_by_pot = vec![0_u64; pots.len()];
     let mut remainders = Vec::with_capacity(pots.len());
@@ -311,17 +343,17 @@ pub fn settle_fold_with_rules(
     if !total_pot_bb.is_finite() {
         return Err(ShowdownError::InvalidContribution);
     }
-    let requested_rake = if flop_dealt {
-        total_pot_bb * rake_fraction
-    } else {
-        0.0
-    };
-    let capped_rake = rake_cap_bb.map_or(requested_rake, |cap| requested_rake.min(cap));
-    let rake_units = (capped_rake / chip_unit_bb).floor();
-    if !rake_units.is_finite() || rake_units < 0.0 || rake_units > u64::MAX as f64 {
-        return Err(ShowdownError::InvalidRake);
+    if total_pot_units > u64::MAX as u128 {
+        return Err(ShowdownError::InvalidContribution);
     }
-    let rake_bb = rake_units as u64 as f64 * chip_unit_bb;
+    let proportional_units = if flop_dealt {
+        proportional_rake_units(total_pot_units as u64, rake_fraction)
+    } else {
+        0
+    };
+    let cap_units = rake_cap_units(rake_cap_bb, chip_unit_bb)?;
+    let rake_units = cap_units.map_or(proportional_units, |cap| proportional_units.min(cap));
+    let rake_bb = rake_units as f64 * chip_unit_bb;
 
     let mut payouts = refunds.clone();
     payouts[active[0]] += total_pot_bb - rake_bb;
@@ -358,6 +390,24 @@ mod tests {
             c(Rank::Seven, Suit::Hearts), c(Rank::Nine, Suit::Spades),
             c(Rank::Jack, Suit::Clubs),
         ]
+    }
+
+    #[test]
+    fn proportional_rake_uses_integer_chip_units_at_decimal_boundaries() {
+        // 0.1 as f64 is not an exact decimal. The chip-domain result must
+        // nevertheless be derived from its exact binary value, not a second
+        // rounded BB multiplication/division.
+        assert_eq!(proportional_rake_units(10, 0.1), 1);
+        assert_eq!(proportional_rake_units(100, 0.03), 3);
+        assert_eq!(proportional_rake_units(7, 0.0), 0);
+        assert_eq!(proportional_rake_units(7, 1.0), 7);
+    }
+
+    #[test]
+    fn rake_cap_is_limited_to_whole_chip_units() {
+        assert_eq!(rake_cap_units(Some(0.029), 0.01).unwrap(), Some(2));
+        assert_eq!(rake_cap_units(Some(0.03), 0.01).unwrap(), Some(3));
+        assert_eq!(rake_cap_units(None, 0.01).unwrap(), None);
     }
 
     #[test]
