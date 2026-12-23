@@ -1433,6 +1433,7 @@ impl<A: NlheInformationSetAbstraction> NlheHeadsUpSolver<A> {
 mod tests {
     use super::*;
     use crate::lazy_mccfr::sample_lazy_traversal;
+    use crate::nlhe_mccfr::HeadsUpSuitIsomorphicAbstraction;
 
     struct ExactVisibleBuckets;
 
@@ -4124,6 +4125,98 @@ mod tests {
     }
 
     #[test]
+    fn preflop_root_postflop_average_policy_is_queryable_on_a_reconstructed_training_key() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.starting_stack_bb = 100.0;
+        config.ante_bb = 0.0;
+        config.rake_fraction = 0.03;
+        config.rake_cap_bb = None;
+
+        let mut solver = NlheHeadsUpSolver::new(
+            config, 0, &[],
+            HeadsUpSuitIsomorphicAbstraction::new(ExactHeadsUpBuckets),
+            0x51A7_E7,
+        ).unwrap();
+        solver.run_iterations(12).unwrap();
+
+        let average = solver.store().accumulated_average_strategy_snapshot().unwrap();
+        let target = *average.keys()
+            .find(|key| key.street == Street::Flop)
+            .expect("preflop-root training must accumulate at least one flop information set");
+        let target_hand = exact_private_hand_from_bucket(target.private_hand_bucket)
+            .expect("postflop suit-canonical private bucket must decode");
+        let target_board = exact_public_board_from_bucket(
+            target.public_state_bucket, target.street,
+        ).expect("postflop suit-canonical board bucket must decode");
+
+        // Reconstruct a concrete legal state represented by the trained key.
+        // The opponent's private hand is arbitrary but disjoint; it is hidden
+        // from the decision view and does not alter this exact public history.
+        let available = solver.root_state().deal.available_cards();
+        let opponent_hand = (0..available.len()).find_map(|first| {
+            ((first + 1)..available.len()).find_map(|second| {
+                let candidate = [available[first], available[second]];
+                (candidate.iter().all(|card|
+                    !target_hand.contains(card) && !target_board.contains(card)
+                )).then_some(candidate)
+            })
+        }).expect("a disjoint opponent hand must exist");
+
+        let game = solver.game();
+        let mut state = solver.root_state().clone();
+        for card in [
+            target_hand[0], opponent_hand[0], target_hand[1], opponent_hand[1],
+        ] {
+            state = game.draw_specific_card(&state, card).unwrap();
+        }
+
+        let target_history = game.history_interner.lock().unwrap()
+            .resolve(target.betting_history_id).unwrap().to_vec();
+        for event in &target_history {
+            while state.betting.is_complete()
+                && state.deal.board().len() < target_board.len()
+            {
+                state = game.deal_next_target_street(&state, &target_board).unwrap();
+            }
+            let actor = event.player as usize;
+            let view = game.decision_view(&state).unwrap();
+            assert_eq!(view.player, actor);
+            let expected_amount = f64::from_bits(event.amount_to_bb_bits);
+            let action_index = view.actions().iter().position(|action| {
+                match (event.action, action) {
+                    (1, PlayerAction::Fold) => true,
+                    (2, PlayerAction::Check) => true,
+                    (3, PlayerAction::Call) => true,
+                    (4, PlayerAction::BetTo(amount)) =>
+                        (*amount - expected_amount).abs() <= 1e-9,
+                    (5, PlayerAction::RaiseTo(amount)) =>
+                        (*amount - expected_amount).abs() <= 1e-9,
+                    (6, PlayerAction::AllIn) => true,
+                    _ => false,
+                }
+            }).expect("every interned history action must be legal in replay");
+            state = game.apply_action(&state, action_index).unwrap();
+        }
+        while state.betting.is_complete()
+            && state.deal.board().len() < target_board.len()
+        {
+            state = game.deal_next_target_street(&state, &target_board).unwrap();
+        }
+
+        let reconstructed = game.decision_view(&state).unwrap();
+        assert_eq!(reconstructed.information_set, target,
+            "reconstructed state must reproduce the exact trained information-set key");
+        let policy = solver.average_policy_for_state(&state).unwrap()
+            .expect("a trained postflop average-policy key must be queryable");
+        assert_eq!(policy.len(), reconstructed.action_count());
+        assert!(policy.iter().all(|entry|
+            entry.probability.is_finite() && entry.probability >= 0.0
+        ));
+        assert!((policy.iter().map(|entry| entry.probability).sum::<f64>() - 1.0).abs() < 1e-8);
+    }
+
+    #[test]
     fn real_terminal_utilities_apply_uncapped_rake_only_after_flop() {
         use crate::card::{Rank, Suit};
 
@@ -4552,4 +4645,43 @@ mod tests {
         );
     }
 
+
+
+    #[test]
+    fn heads_up_preflop_root_training_accumulates_postflop_average_policy() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.starting_stack_bb = 100.0;
+        config.ante_bb = 0.0;
+        config.rake_fraction = 0.03;
+        config.rake_cap_bb = None;
+
+        let mut solver = NlheHeadsUpSolver::new(
+            config,
+            0,
+            &[],
+            HeadsUpSuitIsomorphicAbstraction::new(ExactHeadsUpBuckets),
+            0x51A7_E6,
+        ).unwrap();
+
+        solver.run_iterations(12).unwrap();
+        let average = solver.store().accumulated_average_strategy_snapshot().unwrap();
+
+        let flop = average.keys().filter(|key| key.street == Street::Flop).count();
+        let turn = average.keys().filter(|key| key.street == Street::Turn).count();
+        let river = average.keys().filter(|key| key.street == Street::River).count();
+
+        assert!(
+            flop > 0,
+            "preflop-root HU training did not accumulate any flop average-policy information sets; turn={turn}, river={river}"
+        );
+        assert!(
+            average.values().all(|strategy| {
+                !strategy.is_empty()
+                    && strategy.iter().all(|probability| probability.is_finite() && *probability >= 0.0)
+                    && (strategy.iter().sum::<f64>() - 1.0).abs() < 1e-8
+            }),
+            "postflop average strategies must remain finite, nonnegative, and normalized"
+        );
+    }
 }
