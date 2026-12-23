@@ -5292,12 +5292,70 @@ mod tests {
                 (self.next_u64() >> 11) as f64 / ((1_u64 << 53) as f64)
             }
         }
+        #[derive(Clone, Copy, Debug)]
+        enum EvalOpponentStyle {
+            Uniform,
+            CallingStation,
+            Aggressive,
+            TightPassive,
+        }
+
+        fn select_profile_action(
+            actions: &[PlayerAction],
+            style: EvalOpponentStyle,
+            group_draw: f64,
+            action_draw: f64,
+        ) -> usize {
+            let preferred: Vec<usize> = actions.iter().enumerate().filter_map(|(index, action)| {
+                let matches = match style {
+                    EvalOpponentStyle::Uniform => true,
+                    EvalOpponentStyle::CallingStation =>
+                        matches!(action, PlayerAction::Call | PlayerAction::Check),
+                    EvalOpponentStyle::Aggressive =>
+                        matches!(action, PlayerAction::BetTo(_) | PlayerAction::RaiseTo(_) | PlayerAction::AllIn),
+                    EvalOpponentStyle::TightPassive =>
+                        matches!(action, PlayerAction::Fold | PlayerAction::Check),
+                };
+                matches.then_some(index)
+            }).collect();
+            let secondary: Vec<usize> = actions.iter().enumerate().filter_map(|(index, action)| {
+                let matches = match style {
+                    EvalOpponentStyle::Uniform => false,
+                    EvalOpponentStyle::CallingStation =>
+                        matches!(action, PlayerAction::BetTo(_) | PlayerAction::RaiseTo(_) | PlayerAction::AllIn | PlayerAction::Fold),
+                    EvalOpponentStyle::Aggressive =>
+                        matches!(action, PlayerAction::Call | PlayerAction::Check | PlayerAction::Fold),
+                    EvalOpponentStyle::TightPassive =>
+                        matches!(action, PlayerAction::Call | PlayerAction::BetTo(_) | PlayerAction::RaiseTo(_) | PlayerAction::AllIn),
+                };
+                matches.then_some(index)
+            }).collect();
+
+            if preferred.is_empty() {
+                let candidates = if secondary.is_empty() { &preferred } else { &secondary };
+                return candidates[(action_draw * candidates.len() as f64) as usize % candidates.len()];
+            }
+            let preferred_weight = match style {
+                EvalOpponentStyle::Uniform => 1.0,
+                EvalOpponentStyle::CallingStation => 0.85,
+                EvalOpponentStyle::Aggressive => 0.65,
+                EvalOpponentStyle::TightPassive => 0.85,
+            };
+            let candidates = if group_draw < preferred_weight || secondary.is_empty() {
+                &preferred
+            } else {
+                &secondary
+            };
+            candidates[(action_draw * candidates.len() as f64) as usize % candidates.len()]
+        }
+
         fn play_evaluation_hand(
             solver: &NlheHeadsUpSolver<
                 crate::nlhe_mccfr::HeadsUpSuitIsomorphicAbstraction<ExactHeadsUpBuckets>
             >,
             seed: u64,
             trained_player: Option<usize>,
+            opponent_style: EvalOpponentStyle,
         ) -> ([f64; 2], [u64; 4], [u64; 4]) {
             let game = solver.game();
             let mut state = solver.root_state().clone();
@@ -5315,70 +5373,77 @@ mod tests {
                     LazyMccfrNode::Chance => {
                         state = game.sample_chance(&state, chance_rng.next_f64()).unwrap().0;
                     }
-                    LazyMccfrNode::Decision { player, .. } => {
-                        let view = game.decision_view(&state).unwrap();
-                        assert_eq!(view.player, player);
-                        let action_index = if trained_player == Some(player) {
-                            let street_index = match state.deal.board().len() {
-                                0 => 0,
-                                3 => 1,
-                                4 => 2,
-                                5 => 3,
-                                other => panic!("invalid evaluation board length {other}"),
-                            };
-                            match solver.average_policy_for_state(&state).unwrap() {
-                                Some(policy) => {
-                                    covered[street_index] += 1;
-                                    let sample = action_rng.next_f64();
-                                    let mut cumulative = 0.0_f64;
-                                    let mut selected = None;
-                                    let mut last_positive = None;
-                                    for entry in policy {
-                                        let index = view.actions().iter()
-                                            .position(|action| *action == entry.action)
-                                            .expect("average policy action must be legal");
-                                        if entry.probability > 0.0 {
-                                            last_positive = Some(index);
-                                        }
-                                        cumulative += entry.probability;
-                                        if sample < cumulative {
-                                            selected = Some(index);
-                                            break;
-                                        }
-                                    }
-                                    selected.or(last_positive)
-                                        .expect("normalized policy must contain a positive action")
-                                }
-                                None => {
-                                    missing[street_index] += 1;
-                                    (action_rng.next_f64() * view.action_count() as f64)
-                                        as usize % view.action_count()
-                                }
-                            }
-                        } else {
-                            (action_rng.next_f64() * view.action_count() as f64)
-                                as usize % view.action_count()
-                        };
-                        state = game.apply_action(&state, action_index).unwrap();
+                        const EVALUATION_HANDS: u64 = 500;
+        let opponent_styles = [
+            EvalOpponentStyle::Uniform,
+            EvalOpponentStyle::CallingStation,
+            EvalOpponentStyle::Aggressive,
+            EvalOpponentStyle::TightPassive,
+        ];
+        for style in opponent_styles {
+            let style_name = match style {
+                EvalOpponentStyle::Uniform => "uniform",
+                EvalOpponentStyle::CallingStation => "calling_station",
+                EvalOpponentStyle::Aggressive => "aggressive",
+                EvalOpponentStyle::TightPassive => "tight_passive",
+            };
+            let mut trained_values: [Vec<f64>; 2] =
+                std::array::from_fn(|_| Vec::with_capacity(EVALUATION_HANDS as usize));
+            let mut baseline_values: [Vec<f64>; 2] =
+                std::array::from_fn(|_| Vec::with_capacity(EVALUATION_HANDS as usize));
+            let mut paired_differences: [Vec<f64>; 2] =
+                std::array::from_fn(|_| Vec::with_capacity(EVALUATION_HANDS as usize));
+            let mut policy_covered = [[0_u64; 4]; 2];
+            let mut policy_missing = [[0_u64; 4]; 2];
+
+            for seed in 1..=EVALUATION_HANDS {
+                for trained_player in 0..2 {
+                    let (trained_utilities, covered, missing) =
+                        play_evaluation_hand(&solver, seed, Some(trained_player), style);
+                    // Paired baseline: the same deterministic profile plays both seats.
+                    let (baseline_utilities, _, _) =
+                        play_evaluation_hand(&solver, seed, None, style);
+                    trained_values[trained_player].push(trained_utilities[trained_player]);
+                    baseline_values[trained_player].push(baseline_utilities[trained_player]);
+                    paired_differences[trained_player].push(
+                        trained_utilities[trained_player] - baseline_utilities[trained_player],
+                    );
+                    for street in 0..4 {
+                        policy_covered[trained_player][street] += covered[street];
+                        policy_missing[trained_player][street] += missing[street];
                     }
                 }
             }
-        }
 
-        const EVALUATION_HANDS: u64 = 500;
-        let mut trained_values: [Vec<f64>; 2] = std::array::from_fn(|_| Vec::with_capacity(EVALUATION_HANDS as usize));
-        let mut baseline_values: [Vec<f64>; 2] = std::array::from_fn(|_| Vec::with_capacity(EVALUATION_HANDS as usize));
-        let mut paired_differences: [Vec<f64>; 2] = std::array::from_fn(|_| Vec::with_capacity(EVALUATION_HANDS as usize));
-        let mut policy_covered = [[0_u64; 4]; 2];
-        let mut policy_missing = [[0_u64; 4]; 2];
-        for seed in 1..=EVALUATION_HANDS {
-            for trained_player in 0..2 {
-                let (trained_utilities, covered, missing) =
-                    play_evaluation_hand(&solver, seed, Some(trained_player));
-                let (baseline_utilities, _, _) =
-                    play_evaluation_hand(&solver, seed, None);
-                trained_values[trained_player].push(trained_utilities[trained_player]);
-                baseline_values[trained_player].push(baseline_utilities[trained_player]);
+            for player in 0..2 {
+                let (trained_mean, trained_ci) = mean_and_ci(&trained_values[player]);
+                let (baseline_mean, baseline_ci) = mean_and_ci(&baseline_values[player]);
+                let (difference_mean, difference_ci) = mean_and_ci(&paired_differences[player]);
+                let covered = policy_covered[player].iter().sum::<u64>();
+                let missing = policy_missing[player].iter().sum::<u64>();
+                let queries = covered + missing;
+                let coverage = if queries == 0 { 0.0 } else {
+                    covered as f64 / queries as f64 * 100.0
+                };
+                let street_coverage: Vec<String> = (0..4).map(|street| {
+                    let count = policy_covered[player][street];
+                    let total = count + policy_missing[player][street];
+                    let percent = if total == 0 { 0.0 } else {
+                        count as f64 / total as f64 * 100.0
+                    };
+                    format!("{count}/{total} ({percent:.1}%)")
+                }).collect();
+                assert!(covered > 0, "trained policy must be queried for {style_name}");
+                println!(
+                    "HU 100BB opponent-profile evaluation, style={style_name}, player={}, paired_hands={EVALUATION_HANDS}: trained={trained_mean:.4} BB +/- {trained_ci:.4}, profile_mirror_baseline={baseline_mean:.4} BB +/- {baseline_ci:.4}, paired_delta={difference_mean:.4} BB +/- {difference_ci:.4}, policy_coverage={coverage:.2}% ({covered}/{queries}), by_street=[preflop {}, flop {}, turn {}, river {}]",
+                    player,
+                    street_coverage[0], street_coverage[1],
+                    street_coverage[2], street_coverage[3],
+                );
+            }
+        }
+    }
+      baseline_values[trained_player].push(baseline_utilities[trained_player]);
                 paired_differences[trained_player].push(
                     trained_utilities[trained_player] - baseline_utilities[trained_player],
                 );
