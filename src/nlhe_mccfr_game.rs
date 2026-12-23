@@ -1569,7 +1569,7 @@ mod tests {
     fn heads_up_169_class_preflop_multi_action_inclusion_replays_full_history() {
         let deck = crate::nlhe::NlheDeck::new(&[]).unwrap().available_cards();
         let selected: Vec<Card> = deck.iter().copied()
-            .filter(|card| matches!(card.rank(), crate::card::Rank::Ace | crate::card::Rank::King))
+            .filter(|card| matches!(card.id() / 4, 11 | 12))
             .collect();
         assert_eq!(selected.len(), 8);
         let known_cards: Vec<Card> = deck.iter().copied()
