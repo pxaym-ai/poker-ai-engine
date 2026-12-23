@@ -1987,6 +1987,86 @@ mod tests {
     }
 
 
+    /// Exhaustively audit all 1,176 legal private hands on one fixed flop.
+    /// For every joint hand/board key, the abstraction's preimage enumerator
+    /// must return exactly the distinct global-suit orbit generated from the
+    /// concrete observation: no missing and no extra hand/board pairs.
+    #[test]
+    fn heads_up_suit_isomorphic_joint_preimages_partition_all_hands_on_flop() {
+        use std::collections::HashSet;
+
+        let board = [
+            card(Rank::Ace, Suit::Spades),
+            card(Rank::King, Suit::Diamonds),
+            card(Rank::Two, Suit::Clubs),
+        ];
+        let abstraction = HeadsUpSuitIsomorphicAbstraction::new(ObservationOnlyBuckets);
+        let mut checked_hands = 0_usize;
+
+        for first in 0..52_u32 {
+            for second in (first + 1)..52_u32 {
+                let hand = [
+                    exact_card_from_id(first).unwrap(),
+                    exact_card_from_id(second).unwrap(),
+                ];
+                if board.contains(&hand[0]) || board.contains(&hand[1]) {
+                    continue;
+                }
+
+                let mut public = public_state();
+                public.street = Street::Flop;
+                public.board = board.to_vec();
+                let observation = NlhePlayerObservation::new(0, hand, public).unwrap();
+                let private_bucket = abstraction.private_hand_bucket(&observation);
+                let public_bucket = abstraction.public_state_bucket(&observation);
+                let preimages = abstraction.private_hand_board_preimages_for_bucket(
+                    private_bucket, public_bucket, Street::Flop,
+                ).unwrap();
+
+                let actual: HashSet<(u32, u32)> = preimages.iter()
+                    .map(|(preimage_hand, preimage_board)| {
+                        assert_eq!(
+                            canonical_private_hand_bucket_for_board(*preimage_hand, preimage_board),
+                            Some(private_bucket),
+                        );
+                        assert_eq!(
+                            canonical_public_board_suit_bucket(preimage_board),
+                            Some(public_bucket),
+                        );
+                        (
+                            exact_private_hand_bucket(*preimage_hand).unwrap(),
+                            exact_public_board_bucket(preimage_board).unwrap(),
+                        )
+                    })
+                    .collect();
+
+                let mut expected = HashSet::new();
+                for permutation in all_suit_permutations() {
+                    let mut mapped_hand = [
+                        remap_card_suit(hand[0], permutation).unwrap(),
+                        remap_card_suit(hand[1], permutation).unwrap(),
+                    ];
+                    mapped_hand.sort_unstable_by_key(|value| value.id());
+                    let mut mapped_board: Vec<Card> = board.iter()
+                        .map(|value| remap_card_suit(*value, permutation).unwrap())
+                        .collect();
+                    mapped_board[..3].sort_unstable_by_key(|value| value.id());
+                    expected.insert((
+                        exact_private_hand_bucket(mapped_hand).unwrap(),
+                        exact_public_board_bucket(&mapped_board).unwrap(),
+                    ));
+                }
+
+                assert_eq!(actual, expected,
+                    "joint preimages must equal the full suit orbit for hand {hand:?}");
+                checked_hands += 1;
+            }
+        }
+
+        assert_eq!(checked_hands, 1_176);
+    }
+
+
     /// Reject rank-gap-only board abstraction: identical local rank spacing
     /// can still change the absolute made-hand strength and showdown ordering.
     #[test]
