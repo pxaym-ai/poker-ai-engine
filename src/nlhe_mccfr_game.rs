@@ -1711,6 +1711,69 @@ mod tests {
     }
 
     #[test]
+    fn exact_combo_preflop_inclusion_multiplies_distinct_opponent_sample_probabilities() {
+        let deck = crate::nlhe::NlheDeck::new(&[]).unwrap().available_cards();
+        let selected: Vec<Card> = deck.iter().copied()
+            .filter(|card| matches!(card.id() / 4, 11 | 12))
+            .collect();
+        assert_eq!(selected.len(), 8);
+        let known_cards: Vec<Card> = deck.iter().copied()
+            .filter(|card| !selected.contains(card)).collect();
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.starting_stack_bb = 100.0;
+        let (game, root) = NlheMccfrGame::new(
+            config, 0, &known_cards,
+            crate::nlhe_mccfr::ExactHeadsUpAbstraction::new(ExactHeadsUpBuckets),
+        ).unwrap();
+
+        let traverser_hand = [selected[4], selected[5]];
+        let opponent_hand = [selected[0], selected[1]];
+        let mut state = root.clone();
+        for card in [
+            traverser_hand[0], opponent_hand[0],
+            traverser_hand[1], opponent_hand[1],
+        ] {
+            state = game.draw_specific_card(&state, card).unwrap();
+        }
+
+        let first_view = game.decision_view(&state).unwrap();
+        let first_raise = first_view.actions().iter()
+            .position(|action| matches!(action, PlayerAction::RaiseTo(_))).unwrap();
+        state = game.apply_action(&state, first_raise).unwrap();
+
+        let opponent_first = game.decision_view(&state).unwrap();
+        let opponent_first_count = opponent_first.action_count();
+        let first_three_bet = opponent_first.actions().iter()
+            .position(|action| matches!(action, PlayerAction::RaiseTo(_))).unwrap();
+        state = game.apply_action(&state, first_three_bet).unwrap();
+
+        let traverser_second = game.decision_view(&state).unwrap();
+        let second_four_bet = traverser_second.actions().iter()
+            .position(|action| matches!(action, PlayerAction::RaiseTo(_))).unwrap();
+        state = game.apply_action(&state, second_four_bet).unwrap();
+
+        let opponent_second = game.decision_view(&state).unwrap();
+        let opponent_second_count = opponent_second.action_count();
+        let second_five_bet = opponent_second.actions().iter()
+            .position(|action| matches!(action, PlayerAction::RaiseTo(_))).unwrap();
+        state = game.apply_action(&state, second_five_bet).unwrap();
+
+        let target_view = game.decision_view(&state).unwrap();
+        assert_eq!(target_view.player, 0);
+        let probability = game.average_strategy_inclusion_probability_with_store(
+            &root, target_view.information_set, 0, &InformationSetStore::new(),
+        ).unwrap().unwrap();
+
+        // Player 0's exact combo is one of C(8, 2). Its own raises are
+        // expanded; player 1's two distinct raise decisions are sampled.
+        let expected = (1.0 / 28.0)
+            / (opponent_first_count * opponent_second_count) as f64;
+        assert!((probability - expected).abs() < 1e-12,
+            "observed {probability}, expected {expected}");
+    }
+
+    #[test]
     fn heads_up_169_hand_class_postflop_inclusion_equals_sum_of_exact_combo_events() {
         let all_cards = crate::nlhe::NlheDeck::new(&[]).unwrap().available_cards();
         let known_cards = all_cards[8..].to_vec();
