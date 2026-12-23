@@ -3779,8 +3779,8 @@ mod tests {
         assert!(fold_utilities.iter().sum::<f64>().abs() < 1e-9);
     }
 
-    /// Diagnostic only: this uses exact private-card buckets and a test public-state
-    /// abstraction to measure real 100BB HU traversal cost and average-policy skips.
+    /// Diagnostic only: this uses exact private-card and exact public-board keys
+    /// to measure real 100BB HU traversal cost and average-policy coverage.
     /// It is not a strategy-quality benchmark or an exploitability measurement.
     #[test]
     #[ignore]
@@ -3816,6 +3816,93 @@ mod tests {
             stats.average_strategy_skipped_information_sets,
             stats.average_strategy_accumulated_by_street,
             stats.average_strategy_skipped_by_street,
+        );
+    }
+
+    /// Diagnostic only: measures short-run average-policy movement on the
+    /// standard 100BB HU game. Stability over 50 iterations is not a proof of
+    /// convergence or low exploitability.
+    #[test]
+    #[ignore]
+    fn benchmark_heads_up_100bb_average_strategy_stability() {
+        use std::collections::HashMap;
+        use std::time::Instant;
+        use crate::information_set::InformationSetKey;
+
+        fn delta_metrics(
+            before: &HashMap<InformationSetKey, Vec<f64>>,
+            after: &HashMap<InformationSetKey, Vec<f64>>,
+        ) -> (usize, usize, f64, f64) {
+            let mut common = 0_usize;
+            let mut maximum = 0.0_f64;
+            let mut total = 0.0_f64;
+            let mut values = 0_usize;
+            for (key, next) in after {
+                if let Some(previous) = before.get(key) {
+                    assert_eq!(previous.len(), next.len(), "action count drift for {key:?}");
+                    common += 1;
+                    for (old, new) in previous.iter().zip(next) {
+                        let delta = (new - old).abs();
+                        maximum = maximum.max(delta);
+                        total += delta;
+                        values += 1;
+                    }
+                }
+            }
+            let new_sets = after.len().saturating_sub(common);
+            let mean = if values == 0 { 0.0 } else { total / values as f64 };
+            (common, new_sets, maximum, mean)
+        }
+
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.starting_stack_bb = 100.0;
+        config.ante_bb = 0.0;
+        config.rake_fraction = 0.03;
+        config.rake_cap_bb = None;
+        let mut solver = NlheHeadsUpSolver::new(
+            config, 0, &[],
+            crate::nlhe_mccfr::ExactHeadsUpAbstraction::new(ExactHeadsUpBuckets),
+            0x100_BB_50,
+        ).unwrap();
+
+        let started = Instant::now();
+        let mut before = HashMap::new();
+        let mut accumulated = 0_u64;
+        let mut skipped = 0_u64;
+        let mut visited = 0_u64;
+        for iteration in 1..=50 {
+            let stats = solver.step().unwrap();
+            accumulated += stats.average_strategy_accumulated_information_sets;
+            skipped += stats.average_strategy_skipped_information_sets;
+            visited += stats.visited_states;
+            assert!(stats.average_strategy_accumulated_information_sets > 0);
+            assert_eq!(stats.average_strategy_skipped_information_sets, 0);
+            if iteration == 40 {
+                before = solver.store().accumulated_average_strategy_snapshot().unwrap();
+            }
+        }
+        let after = solver.store().accumulated_average_strategy_snapshot().unwrap();
+        let (common, new_sets, max_delta, mean_delta) = delta_metrics(&before, &after);
+        for strategy in after.values() {
+            assert!(!strategy.is_empty());
+            assert!(strategy.iter().all(|probability|
+                probability.is_finite() && *probability >= 0.0));
+            assert!((strategy.iter().sum::<f64>() - 1.0).abs() < 1e-8);
+        }
+        assert!(common > 0);
+        assert!(max_delta.is_finite() && mean_delta.is_finite());
+        println!(
+            "HU 100BB 50-iteration stability diagnostic: {:.3} s, visited={}, accumulated_updates={}, skipped={}, final_information_sets={}, common_40_to_50={}, new_sets={}, max_delta={:.6}, mean_delta={:.6}",
+            started.elapsed().as_secs_f64(),
+            visited,
+            accumulated,
+            skipped,
+            after.len(),
+            common,
+            new_sets,
+            max_delta,
+            mean_delta,
         );
     }
 
