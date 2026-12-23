@@ -272,6 +272,69 @@ fn exact_card_from_id(id: u32) -> Option<Card> {
     Some(Card::new(rank, suit))
 }
 
+/// Map an unordered starting hand to one of the 169 standard rank/suit
+/// classes: 13 pairs, 78 suited classes and 78 offsuit classes.
+pub fn preflop_hand_class_bucket(hole_cards: [Card; 2]) -> Option<u32> {
+    let ids = [hole_cards[0].id() as u32, hole_cards[1].id() as u32];
+    if ids[0] >= 52 || ids[1] >= 52 || ids[0] == ids[1] {
+        return None;
+    }
+    let ranks = [ids[0] / 4, ids[1] / 4];
+    if ranks[0] == ranks[1] {
+        return Some(ranks[0]);
+    }
+    let high = ranks[0].max(ranks[1]);
+    let low = ranks[0].min(ranks[1]);
+    let rank_pair_index = high * (high - 1) / 2 + low;
+    let suited = u32::from(ids[0] % 4 == ids[1] % 4);
+    Some(13 + rank_pair_index * 2 + suited)
+}
+
+/// Enumerate every concrete unordered combo represented by a 169-class key.
+/// Pair classes contain 6 combos, suited classes 4, and offsuit classes 12.
+pub fn preflop_hand_class_combos(bucket: u32) -> Option<Vec<[Card; 2]>> {
+    if bucket >= 169 {
+        return None;
+    }
+    let mut combos = Vec::new();
+    if bucket < 13 {
+        let rank = bucket;
+        for first_suit in 0..4 {
+            for second_suit in (first_suit + 1)..4 {
+                let first = exact_card_from_id(rank * 4 + first_suit)?;
+                let second = exact_card_from_id(rank * 4 + second_suit)?;
+                combos.push([first, second]);
+            }
+        }
+        return Some(combos);
+    }
+
+    let encoded = bucket - 13;
+    let rank_pair_index = encoded / 2;
+    let suited = encoded % 2 == 1;
+    let mut pair = None;
+    'ranks: for high in 1..13 {
+        for low in 0..high {
+            if high * (high - 1) / 2 + low == rank_pair_index {
+                pair = Some((high, low));
+                break 'ranks;
+            }
+        }
+    }
+    let (high, low) = pair?;
+    for high_suit in 0..4 {
+        for low_suit in 0..4 {
+            if (high_suit == low_suit) != suited {
+                continue;
+            }
+            let high_card = exact_card_from_id(high * 4 + high_suit)?;
+            let low_card = exact_card_from_id(low * 4 + low_suit)?;
+            combos.push([high_card, low_card]);
+        }
+    }
+    Some(combos)
+}
+
 /// Collision-free board key: sorted flop cards followed by the turn and river
 /// cards in street order. The Street field supplies the board length.
 pub fn exact_public_board_bucket(board: &[Card]) -> Option<u32> {
@@ -732,6 +795,43 @@ mod tests {
         );
         assert_eq!(exact_public_board_bucket(&[]), Some(0));
         assert_eq!(exact_public_board_from_bucket(0, Street::Preflop), Some(Vec::new()));
+    }
+
+    #[test]
+    fn preflop_hand_classes_partition_all_1326_combinations() {
+        let mut seen = std::collections::HashSet::new();
+        let mut bucket_counts = [0_usize; 169];
+        for first in 0..52_u32 {
+            for second in (first + 1)..52_u32 {
+                let hand = [
+                    exact_card_from_id(first).unwrap(),
+                    exact_card_from_id(second).unwrap(),
+                ];
+                let bucket = preflop_hand_class_bucket(hand).unwrap();
+                assert!(bucket < 169);
+                assert_eq!(preflop_hand_class_bucket([hand[1], hand[0]]), Some(bucket));
+                assert!(seen.insert((first, second)));
+                bucket_counts[bucket as usize] += 1;
+            }
+        }
+        assert_eq!(seen.len(), 1326);
+        for bucket in 0..169_u32 {
+            let combos = preflop_hand_class_combos(bucket).unwrap();
+            let expected = if bucket < 13 {
+                6
+            } else if (bucket - 13) % 2 == 1 {
+                4
+            } else {
+                12
+            };
+            assert_eq!(combos.len(), expected);
+            assert_eq!(bucket_counts[bucket as usize], expected);
+            for combo in combos {
+                assert_eq!(preflop_hand_class_bucket(combo), Some(bucket));
+            }
+        }
+        assert_eq!(bucket_counts.iter().sum::<usize>(), 1326);
+        assert_eq!(preflop_hand_class_combos(169), None);
     }
 
     #[test]
