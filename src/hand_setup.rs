@@ -200,6 +200,17 @@ mod tests {
     }
 
     #[test]
+    fn custom_starting_stacks_must_match_chip_unit() {
+        let config = NlheConfig::six_max_default();
+        let mut stacks = [100.0; 6];
+        stacks[3] = 99.999;
+        assert_eq!(
+            initialize_hand_with_stacks(config, 0, &stacks),
+            Err(HandSetupError::InvalidStack)
+        );
+    }
+
+    #[test]
     fn rejects_button_outside_table() {
         assert_eq!(
             initialize_hand(NlheConfig::six_max_default(), 6),
