@@ -20,7 +20,7 @@ use crate::nlhe_mccfr::{
     HeadsUpHandClassAbstraction, NlheInformationSetAbstraction, NlhePlayerObservation,
 };
 use crate::card::Card;
-use crate::showdown::settle_showdown;
+use crate::showdown::{settle_fold, settle_showdown};
 use crate::street::Street;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,18 +228,13 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
             .map(|player| state.deal.hole_cards_for(player)
                 .ok_or(CfrTraversalError::InvalidGameState))
             .collect::<Result<Vec<_>, _>>()?;
-        // NLHE rake is collected only after a flop has been dealt. Fold-to-one
-        // terminals use fold_terminal_utility and never reach this method.
-        let rake_fraction = if state.deal.board().len() >= 3 {
-            self.rake_fraction
-        } else {
-            0.0
-        };
+        // This terminal is reached only after the five-card board is complete,
+        // so the configured postflop rake applies to the settled pot.
         settle_showdown(
             state.betting.players(),
             &hole_cards,
             state.deal.board(),
-            rake_fraction,
+            self.rake_fraction,
             self.rake_cap_bb,
         )
         .map(|result| result.utilities)
@@ -247,25 +242,14 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
     }
 
     fn fold_terminal_utility(&self, state: &NlheMccfrState) -> Result<Vec<f64>, CfrTraversalError> {
-        let active: Vec<usize> = state.betting.players().iter().enumerate()
-            .filter_map(|(index, player)| (!player.folded).then_some(index))
-            .collect();
-        if active.len() != 1 {
-            return Err(CfrTraversalError::InvalidGameState);
-        }
-        let total_pot: f64 = state.betting.players().iter()
-            .map(|player| player.total_committed_bb)
-            .sum();
-        if !total_pot.is_finite() {
-            return Err(CfrTraversalError::InvalidTerminalUtilities);
-        }
-        Ok(state.betting.players().iter().enumerate().map(|(index, player)| {
-            if index == active[0] {
-                total_pot - player.total_committed_bb
-            } else {
-                -player.total_committed_bb
-            }
-        }).collect())
+        settle_fold(
+            state.betting.players(),
+            self.rake_fraction,
+            self.rake_cap_bb,
+            state.deal.board().len() >= 3,
+        )
+        .map(|result| result.utilities)
+        .map_err(|_| CfrTraversalError::InvalidTerminalUtilities)
     }
 }
 
@@ -1455,6 +1439,9 @@ mod tests {
     fn game() -> (NlheMccfrGame<ExactVisibleBuckets>, NlheMccfrState) {
         let mut config = NlheConfig::six_max_default();
         config.player_count = 2;
+        // Most game-adapter unit tests verify zero-sum mechanics independently
+        // of rake. Dedicated cash-game tests opt into the production 3% rule.
+        config.rake_fraction = 0.0;
         NlheMccfrGame::new(config, 0, &[], ExactVisibleBuckets).unwrap()
     }
 
@@ -2495,6 +2482,8 @@ mod tests {
     fn preflop_all_in_runs_out_board_without_creating_betting_rounds() {
         let mut config = NlheConfig::six_max_default();
         config.player_count = 2;
+        // Keep this zero-sum traversal test independent of cash-game rake.
+        config.rake_fraction = 0.0;
         config.starting_stack_bb = 1.2;
         config.ante_bb = 0.6;
         let (game, mut state) =
@@ -2543,6 +2532,8 @@ mod tests {
     fn lazy_mccfr_traversal_reaches_real_all_in_showdown_and_accumulates_average_strategy() {
         let mut config = NlheConfig::six_max_default();
         config.player_count = 2;
+        // Keep this zero-sum traversal test independent of cash-game rake.
+        config.rake_fraction = 0.0;
         // Antes consume each player's remaining stack after the blinds are
         // posted. The small blind can only fold or call; calling puts both
         // players all-in, so the traversal must run the board out to showdown.
@@ -2593,6 +2584,8 @@ mod tests {
     fn lazy_mccfr_accumulates_root_average_strategy_on_flop_turn_and_river() {
         let mut config = NlheConfig::six_max_default();
         config.player_count = 2;
+        // Keep this zero-sum traversal test independent of cash-game rake.
+        config.rake_fraction = 0.0;
         let (game, mut state) =
             NlheMccfrGame::new(config, 0, &[], AllHandsSameBucket).unwrap();
 
@@ -4192,7 +4185,7 @@ mod tests {
         let (fold_game, fold_root) =
             NlheMccfrGame::new(fold_config, 0, &[], ExactHeadsUpBuckets).unwrap();
         let available = fold_root.deal.available_cards();
-        let mut fold_state = fold_root;
+        let mut fold_state = fold_root.clone();
         for card in &available[..4] {
             fold_state = fold_game.draw_specific_card(&fold_state, *card).unwrap();
         }
@@ -4204,6 +4197,50 @@ mod tests {
         assert!((fold_utilities[0] + 0.5).abs() < 1e-9);
         assert!((fold_utilities[1] - 0.5).abs() < 1e-9);
         assert!(fold_utilities.iter().sum::<f64>().abs() < 1e-9);
+
+        // Repeat the hand through a real flop and end it with a fold. The
+        // adapter must apply the same 3% uncapped rake as a showdown terminal.
+        let mut postflop_state = fold_root.clone();
+        for card in &available[..4] {
+            postflop_state = fold_game.draw_specific_card(&postflop_state, *card).unwrap();
+        }
+        let sb_view = fold_game.decision_view(&postflop_state).unwrap();
+        let call = sb_view.actions().iter()
+            .position(|action| *action == PlayerAction::Call).unwrap();
+        postflop_state = fold_game.apply_action(&postflop_state, call).unwrap();
+        let bb_view = fold_game.decision_view(&postflop_state).unwrap();
+        let check = bb_view.actions().iter()
+            .position(|action| *action == PlayerAction::Check).unwrap();
+        postflop_state = fold_game.apply_action(&postflop_state, check).unwrap();
+        assert!(postflop_state.betting.is_complete());
+
+        let target_board = postflop_state.deal.available_cards()[..3].to_vec();
+        postflop_state = fold_game
+            .deal_next_target_street(&postflop_state, &target_board).unwrap();
+        assert_eq!(postflop_state.deal.board().len(), 3);
+        let flop_first = fold_game.decision_view(&postflop_state).unwrap();
+        let check = flop_first.actions().iter()
+            .position(|action| *action == PlayerAction::Check).unwrap();
+        postflop_state = fold_game.apply_action(&postflop_state, check).unwrap();
+        let flop_second = fold_game.decision_view(&postflop_state).unwrap();
+        let bet = flop_second.actions().iter()
+            .position(|action| matches!(*action, PlayerAction::BetTo(_) | PlayerAction::AllIn))
+            .unwrap();
+        postflop_state = fold_game.apply_action(&postflop_state, bet).unwrap();
+        let facing_bet = fold_game.decision_view(&postflop_state).unwrap();
+        let fold = facing_bet.actions().iter()
+            .position(|action| *action == PlayerAction::Fold).unwrap();
+        postflop_state = fold_game.apply_action(&postflop_state, fold).unwrap();
+        let postflop_fold_utilities =
+            fold_game.fold_terminal_utility(&postflop_state).unwrap();
+        let mut contributions: Vec<f64> = postflop_state.betting.players().iter()
+            .map(|player| player.total_committed_bb).collect();
+        contributions.sort_by(f64::total_cmp);
+        let committed: f64 = contributions.iter().sum();
+        let uncalled = (contributions[1] - contributions[0]).max(0.0);
+        let contestable_pot = committed - uncalled;
+        assert!((postflop_fold_utilities.iter().sum::<f64>()
+            + contestable_pot * 0.03).abs() < 1e-8);
     }
 
     /// Diagnostic only: this uses 169-class private hands and exact public-board

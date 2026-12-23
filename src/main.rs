@@ -30,8 +30,15 @@ use evaluator::evaluate;
 use equity::calculate_equity;
 use decision::{evaluate_call_decision, CallRecommendation};
 use street::Street;
+use nlhe::NlheConfig;
 
 fn main() {
+    let config = NlheConfig::six_max_default();
+    let rake_cap = config.rake_cap_bb.map_or_else(
+        || "uncapped".to_string(),
+        |cap| format!("cap {:.2} BB", cap),
+    );
+
     println!("================================");
     println!("       POKER AI ENGINE V1.0");
     println!("================================");
@@ -41,7 +48,7 @@ fn main() {
     println!("Blinds: 0.5BB / 1BB");
     println!("Ante: None");
     println!("Effective Stack: 100BB");
-    println!("Rake: 0%");
+    println!("Rake: {:.0}% ({}, postflop only)", config.rake_fraction * 100.0, rake_cap);
 
     let hand = [
         Card::new(Rank::Ace, Suit::Spades),
@@ -105,7 +112,7 @@ fn main() {
                         CallRecommendation::Call => println!("Recommendation: CALL"),
                         CallRecommendation::Fold => println!("Recommendation: FOLD"),
                     }
-                    println!("Note: Simplified model; excludes rake and future-street betting.");
+                    println!("Note: Demonstration EV excludes configured rake and future-street betting.");
                 }
                 Err(error) => println!("Decision Error: {:?}", error),
             }
