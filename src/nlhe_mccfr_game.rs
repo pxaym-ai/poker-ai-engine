@@ -740,9 +740,6 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
         }
 
         if !self.abstraction.private_hand_bucket_is_exact_combo_index()
-            && self.abstraction.private_hand_combos_for_bucket(
-                information_set.private_hand_bucket,
-            ).is_some()
             && self.abstraction.preflop_heads_up_second_actor_information_set_is_unique()
             && self.abstraction.preflop_private_hand_bucket_is_order_invariant()
             && information_set.player as usize == traverser
@@ -753,16 +750,22 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             && root.betting_history.is_empty()
             && root.deal.is_initial()
         {
-            let Some(traverser_hands) = self.abstraction.private_hand_combos_for_bucket(
-                information_set.private_hand_bucket,
-            ) else {
-                return Ok(None);
-            };
             let opponent = root.betting.current_player().unwrap();
             let available = root.deal.available_cards();
             if available.len() < 4 {
                 return Err(CfrTraversalError::InvalidGameState);
             }
+            let traverser_hands = self.abstraction.private_hand_combos_for_bucket(
+                information_set.private_hand_bucket,
+            ).unwrap_or_else(|| {
+                let mut hands = Vec::new();
+                for first in 0..available.len() {
+                    for second in (first + 1)..available.len() {
+                        hands.push([available[first], available[second]]);
+                    }
+                }
+                hands
+            });
 
             let opponent_public = PublicGameState {
                 street: Street::Preflop,
@@ -1308,7 +1311,7 @@ mod tests {
         config.player_count = 2;
         let (game, root) = NlheMccfrGame::new(
             config, 0, &known_cards,
-            crate::nlhe_mccfr::HeadsUpHandClassAbstraction::new(ExactHeadsUpBuckets),
+            crate::nlhe_mccfr::ExactHeadsUpAbstraction::new(ExactHeadsUpBuckets),
         ).unwrap();
 
         let mut dealt = root.clone();
@@ -1830,6 +1833,10 @@ mod tests {
     impl NlheInformationSetAbstraction for ExactHeadsUpBuckets {
         fn private_hand_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
             observation.exact_private_hand_bucket()
+        }
+        fn private_hand_bucket_is_exact_combo_index(&self) -> bool { true }
+        fn private_hand_combos_for_bucket(&self, bucket: u32) -> Option<Vec<[Card; 2]>> {
+            exact_private_hand_from_bucket(bucket).map(|hand| vec![hand])
         }
         fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
             (observation.public_state().pot_bb * 100.0).round() as u32
