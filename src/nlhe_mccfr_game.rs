@@ -469,6 +469,18 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                 return Err(CfrTraversalError::InvalidGameState);
             }
 
+            let opponent_public = PublicGameState {
+                street: Street::Preflop,
+                board: Vec::new(),
+                players: root.betting.players().to_vec(),
+                button: root.betting.button(),
+                current_player: opponent,
+                pot_bb: root.betting.pot_bb(),
+                current_bet_bb: root.betting.current_bet_bb(),
+                min_raise_increment_bb: root.betting.min_raise_increment_bb(),
+                betting_history: Vec::new(),
+            };
+
             if self.abstraction.private_hand_bucket_is_exact_combo_index() {
                 let Some(traverser_hand) =
                     exact_private_hand_from_bucket(information_set.private_hand_bucket)
@@ -572,18 +584,6 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             let total_assignments = pair_count * remaining_pair_count;
             let assignment_probability = 1.0 / total_assignments as f64;
             let mut inclusion_probability = 0.0_f64;
-
-            let opponent_public = PublicGameState {
-                street: Street::Preflop,
-                board: Vec::new(),
-                players: root.betting.players().to_vec(),
-                button: root.betting.button(),
-                current_player: opponent,
-                pot_bb: root.betting.pot_bb(),
-                current_bet_bb: root.betting.current_bet_bb(),
-                min_raise_increment_bb: root.betting.min_raise_increment_bb(),
-                betting_history: Vec::new(),
-            };
 
             for opponent_first in 0..available.len() {
                 for opponent_second in (opponent_first + 1)..available.len() {
