@@ -39,7 +39,7 @@ fn proportional_rake_units(pot_units: u64, fraction: f64) -> u64 {
     let remainder_ratio = remainder as f64 / denominator as f64;
     let boundary_tolerance = 4.0 * f64::EPSILON;
     let rounded_up = remainder_ratio >= 1.0 - boundary_tolerance;
-    let units = quotient + u128::from(rounded_up);
+    let units = quotient + if rounded_up { 1 } else { 0 };
     units.min(u64::MAX as u128) as u64
 }
 
