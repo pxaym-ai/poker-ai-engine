@@ -34,42 +34,44 @@ The first executable candidate is intentionally lossless modulo global suit rela
 
 The new signature records absolute rank multiplicities, all ten straight-window occupancies (including the wheel), per-suit rank masks, and turn/river rank-to-suit markers. Canonical sorting removes suit labels while preserving rank/suit relationships and street order. Tests cover all 24 global suit permutations, flop order invariance, turn/river order sensitivity, absolute-rank distinctions, suit/rank association, invalid lengths, and duplicate cards.
 
-This baseline intentionally makes no new rank merges. It is an oracle against which future lossy candidate keys can be audited. Any lossy candidate must next produce explicit collision families and pass hand/runout evaluator comparisons before it can be considered for solver use.
+This baseline intentionally makes no new rank merges. It is an oracle against which future lossy candidate keys can be audited.
 
 ## Stage C implementation: coarse-candidate collision probe
 
-A deliberately lossy diagnostic candidate now preserves absolute rank multiplicities, straight-window occupancy, sorted suit-count histogram, and turn/river rank order, but omits rank-to-suit assignment. It is not a solver abstraction.
+A deliberately lossy diagnostic candidate preserves absolute rank multiplicities, straight-window occupancy, sorted suit-count histogram, and turn/river rank order, but omits rank-to-suit assignment. It is not a solver abstraction.
 
 The audit API compares this candidate key with the lossless suit-canonical signature. A collision is reported whenever two boards share the coarse key but have different lossless signatures. A regression fixture demonstrates this exact failure mode: A♠ K♠ Q♦ and A♠ K♦ Q♠ share the same coarse rank/suit-count profile but differ in which ranks share a suit. Such a merge can change flush and straight-flush possibilities for private hands.
 
-The candidate deliberately retains absolute rank and runout order. Further work must enumerate collision families and compare legal private-hand evaluations/equity before any candidate can be considered. This is a negative test of a coarse key, not evidence that the candidate is safe.
+### Exhaustive river collision audit
+
+The test-only river census enumerates all **51,979,200** legal five-card public boards exactly once (unordered flop, ordered turn and river). It finds **387,530** coarse candidate buckets, of which **341,042** contain more than one lossless texture signature. The audit then examines up to 512 representative collision pairs and enumerates common legal hole-card combinations for each pair; the regression requires at least one exact seven-card evaluator distinction.
+
+This proves the candidate key is lossy in a poker-relevant hand-value sense. It does **not** quantify how often decisions differ, establish equity equivalence, or validate an information-set abstraction. The coarse key remains rejected for solver use.
 
 ## Proposed staged work
 
-### Stage A — characterize the baseline
-- Count legal flop/turn/river states and the number of distinct global-suit canonical board keys.
-- Record how much compression suit canonicalization alone provides at each street.
+### Stage A — characterize the baseline (completed)
+- Count legal flop/turn/river states and global-suit canonical board orbits.
+- Record exact compression from suit canonicalization alone.
 - Verify invariance under all 24 global suit permutations and preserve turn/river order.
-- Keep these as diagnostics; do not infer strategic quality from bucket counts.
 
-### Stage B — evaluate candidate texture signatures
-- Build candidate signatures from rank multiplicities/order/gaps, straight-window occupancy, and suit texture.
-- Generate collision reports showing which concrete boards map to the same signature.
-- For every collision family, compare representative hand classes and exact evaluator outcomes over legal private hands and runouts.
-- Reject signatures that merge strategically distinct states; do not hide collisions behind a single aggregate score.
+### Stage B — evaluate candidate texture signatures (diagnostic baseline completed)
+- Build a lossless signature preserving absolute ranks, straight windows, rank-to-suit links, and runout order.
+- Use it as an oracle for collision analysis; do not activate it as a production rank merge.
 
-### Stage C — exact preimage and estimator design
-- Define an enumerable mapping from each abstract public key to concrete street-ordered boards.
-- Define joint preimages with private hands, excluding card collisions.
-- Derive the probability mass using the actual chance-deal process (including burn-card conventions) and the existing opponent-action union logic.
-- Prove/test that each concrete preimage contributes exactly once. If exact enumeration is too large, derive a mathematically exact factorization or orbit reduction before implementing it.
+### Stage C — collision and evaluator audit (completed for the current coarse candidate)
+- Exhaustively enumerate river boards and identify lossy collision families.
+- Confirm that at least one collision changes exact seven-card hand value for a shared legal hole-card pair.
+- Keep the coarse candidate disabled; a passing negative audit is evidence to reject this candidate, not approve it.
 
-### Stage D — controlled solver experiment
-- Add the candidate abstraction behind an explicit experimental type; never change defaults.
+### Stage D — exact preimage and estimator design (next)
+- Only design preimages for a new candidate that survives strategic collision screening.
+- Define enumerable joint preimages over abstract public keys, private hands, and ordered boards, excluding card collisions.
+- Derive probability mass from the actual chance-deal process and existing opponent-action union logic.
+- Prove/test that every concrete preimage contributes exactly once. If direct enumeration is too large, derive an exact factorization or orbit reduction before implementation.
+
+### Stage E — controlled solver experiment (not started)
+- Add any surviving candidate behind an explicit experimental type; never change defaults.
 - Compare against exact-board and suit-isomorphic baselines with identical seeds, iterations, action abstractions, and compute budgets.
-- Report postflop average-policy coverage, skipped updates, exploitability or a defensible best-response bound where available, and head-to-head duplicate-seed results with confidence intervals.
+- Report postflop average-policy coverage, skipped updates, exploitability or a defensible best-response bound where available, and duplicate-seed head-to-head results with confidence intervals.
 - Promote only if strategy quality is non-inferior and coverage/compute trade-offs are materially better.
-
-## Immediate next implementation
-
-Start with Stage A: a deterministic, test-only census of canonical public-board keys by street and exhaustive suit-permutation/order invariants. This produces a trustworthy baseline before proposing rank/texture merges.
