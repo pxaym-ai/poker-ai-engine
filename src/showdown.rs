@@ -441,6 +441,19 @@ mod tests {
         assert!((result.utilities.iter().sum::<f64>() + result.rake_bb).abs() < EPSILON);
     }
 
+
+    #[test]
+    fn fold_settlement_rounds_rake_down_to_chip_unit() {
+        let players = [player(0.01, false), player(0.01, true)];
+        let result = settle_fold_with_rules(&players, 0.75, None, true, 0.01).unwrap();
+        // 0.015 BB requested rake is rounded down to one 0.01 BB chip.
+        assert!((result.total_pot_bb - 0.02).abs() < EPSILON);
+        assert!((result.rake_bb - 0.01).abs() < EPSILON);
+        assert!((result.utilities[0] - 0.00).abs() < EPSILON);
+        assert!((result.utilities[1] + 0.01).abs() < EPSILON);
+        assert!((result.utilities.iter().sum::<f64>() + result.rake_bb).abs() < EPSILON);
+    }
+
     #[test]
     fn fold_settlement_requires_exactly_one_active_player() {
         let players = [player(10.0, false), player(10.0, false)];
