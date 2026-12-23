@@ -167,12 +167,12 @@ mod tests {
     }
 
     #[test]
-    fn folded_only_upper_layer_is_added_to_existing_contestable_pot() {
+    fn rejects_a_unique_folded_top_contribution_with_no_matching_player() {
         let players = [player(100.0, true), player(50.0, false)];
-        let pots = calculate_side_pots(&players).unwrap();
-
-        assert_eq!(pots.len(), 1);
-        assert_pot(&pots[0], 150.0, 50.0, &[1]);
+        assert_eq!(
+            calculate_side_pots(&players),
+            Err(SidePotError::NoEligiblePlayerForPot)
+        );
     }
 
     
@@ -199,14 +199,15 @@ mod tests {
     fn folded_only_upper_contribution_is_dead_money_in_the_contestable_pot() {
         let players = [
             player(100.0, true),
+            player(100.0, true),
             player(50.0, false),
             player(50.0, false),
         ];
         let pots = calculate_side_pots(&players).unwrap();
 
         assert_eq!(pots.len(), 1);
-        assert_pot(&pots[0], 200.0, 50.0, &[1, 2]);
-        assert!((pots.iter().map(|pot| pot.amount_bb).sum::<f64>() - 200.0).abs() < EPSILON);
+        assert_pot(&pots[0], 300.0, 50.0, &[2, 3]);
+        assert!((pots.iter().map(|pot| pot.amount_bb).sum::<f64>() - 300.0).abs() < EPSILON);
     }
 
     #[test]
