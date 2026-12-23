@@ -1,5 +1,5 @@
 use crate::betting_round::{BettingRoundError, BettingRoundState, PlayerAction};
-use crate::hand_setup::{initialize_hand, HandSetupError};
+use crate::hand_setup::{initialize_hand, initialize_hand_with_stacks, HandSetupError};
 use crate::nlhe::{deal_holdem, DealError, HoldemDeal, NlheConfig, PublicPlayerState};
 use crate::showdown::{settle_fold, settle_showdown, ShowdownError, ShowdownResult};
 use crate::street::Street;
@@ -56,7 +56,19 @@ pub struct HandSimulator {
 
 impl HandSimulator {
     pub fn new(config: NlheConfig, button: usize, seed: u64) -> Result<Self, HandSimulatorError> {
-        let initialized = initialize_hand(config, button)?;
+        let stacks = vec![config.starting_stack_bb; config.player_count];
+        Self::new_with_stacks(config, button, seed, &stacks)
+    }
+
+    /// Create a hand with independent starting stacks, in seat order.
+    /// The stack vector must contain one finite, positive value per seat.
+    pub fn new_with_stacks(
+        config: NlheConfig,
+        button: usize,
+        seed: u64,
+        starting_stacks_bb: &[f64],
+    ) -> Result<Self, HandSimulatorError> {
+        let initialized = initialize_hand_with_stacks(config, button, starting_stacks_bb)?;
         let deal = deal_holdem(config.player_count, seed)?;
         let mut simulator = Self {
             config,
@@ -262,6 +274,32 @@ mod tests {
             hand.apply_action(actor, PlayerAction::Fold).unwrap();
         }
         assert_eq!(hand.result().unwrap().board.len(), 0);
+    }
+
+    #[test]
+    fn custom_starting_stacks_are_applied_before_blinds() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 3;
+        config.rake_fraction = 0.0;
+        let hand = HandSimulator::new_with_stacks(config, 0, 123, &[10.0, 25.0, 40.0]).unwrap();
+        assert!((hand.players()[0].stack_bb - 10.0).abs() < 1e-9);
+        assert!((hand.players()[1].stack_bb - 24.5).abs() < 1e-9);
+        assert!((hand.players()[2].stack_bb - 39.0).abs() < 1e-9);
+        assert!((hand.players().iter().map(|p| p.total_committed_bb).sum::<f64>() - 1.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn custom_starting_stacks_reject_wrong_count_and_invalid_values() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 3;
+        assert_eq!(
+            HandSimulator::new_with_stacks(config, 0, 1, &[10.0, 20.0]),
+            Err(HandSimulatorError::Setup(HandSetupError::InvalidStackCount))
+        );
+        assert_eq!(
+            HandSimulator::new_with_stacks(config, 0, 1, &[10.0, f64::NAN, 20.0]),
+            Err(HandSimulatorError::Setup(HandSetupError::InvalidStack))
+        );
     }
 
     #[test]
