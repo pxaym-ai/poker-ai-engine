@@ -453,6 +453,91 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             return Ok(Some(inclusion_probability));
         }
 
+        // Exact preflop inclusion for every information set, not only the
+        // immediate second-actor response. Enumerate the opponent's unordered
+        // hand, deal the target traverser's exact combo, then use the same
+        // sampled-opponent-action union enumerator as the MCCFR traversal.
+        if self.abstraction.private_hand_bucket_is_exact_combo_index()
+            && self.abstraction.preflop_private_hand_bucket_is_order_invariant()
+            && information_set.player as usize == traverser
+            && information_set.street == Street::Preflop
+            && root.betting.players().len() == 2
+            && root.betting.current_player().is_some()
+            && root.betting_history.is_empty()
+            && root.deal.is_initial()
+        {
+            let Some(traverser_hand) =
+                exact_private_hand_from_bucket(information_set.private_hand_bucket)
+            else {
+                return Ok(None);
+            };
+            let available = root.deal.available_cards();
+            if available.len() < 4
+                || traverser_hand.iter().any(|card| !available.contains(card))
+            {
+                return Ok(None);
+            }
+
+            // The root actor's first decision depends only on the traverser's
+            // exact combo; summing over all disjoint opponent hands gives this
+            // simple exact probability.
+            if root.betting.current_player() == Some(traverser) {
+                let root_view = self.decision_view(root)?;
+                if root_view.information_set == information_set {
+                    let total_pairs = available.len() * (available.len() - 1) / 2;
+                    return Ok(Some(1.0 / total_pairs as f64));
+                }
+            }
+
+            let opponent = 1 - traverser;
+            let mut inclusion_probability = 0.0_f64;
+            for first in 0..available.len() {
+                for second in (first + 1)..available.len() {
+                    let opponent_hand = [available[first], available[second]];
+                    if traverser_hand.iter().any(|card| opponent_hand.contains(card)) {
+                        continue;
+                    }
+                    let (seat_zero_hand, seat_one_hand) = if traverser == 0 {
+                        (traverser_hand, opponent_hand)
+                    } else {
+                        (opponent_hand, traverser_hand)
+                    };
+                    let deal_order = [
+                        seat_zero_hand[0], seat_one_hand[0],
+                        seat_zero_hand[1], seat_one_hand[1],
+                    ];
+
+                    let mut dealt = root.clone();
+                    let mut deal_probability = 1.0_f64;
+                    for card in deal_order {
+                        let remaining = dealt.deal.available_cards();
+                        let Some(position) = remaining.iter().position(|candidate| *candidate == card)
+                        else {
+                            return Err(CfrTraversalError::InvalidGameState);
+                        };
+                        let draw = (position as f64 + 0.5) / remaining.len() as f64;
+                        let (next, probability) = self.sample_chance(&dealt, draw)?;
+                        deal_probability *= probability;
+                        dealt = next;
+                    }
+
+                    // Four within-hand card-order permutations represent the
+                    // same unordered exact combo assignment.
+                    if let Some(action_probability) = exact_traversal_inclusion_probability(
+                        self, &dealt, traverser, information_set, store, true,
+                    )? {
+                        inclusion_probability +=
+                            deal_probability * 4.0 * action_probability;
+                    }
+                }
+            }
+
+            if inclusion_probability <= 0.0 {
+                return Ok(None);
+            }
+            return Ok(Some(inclusion_probability));
+        }
+
         if self.abstraction.preflop_heads_up_second_actor_information_set_is_unique()
             && self.abstraction.preflop_private_hand_bucket_is_order_invariant()
             && information_set.player as usize == traverser
