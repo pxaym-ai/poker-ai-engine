@@ -1427,6 +1427,103 @@ mod tests {
     }
 
     #[test]
+    fn exact_heads_up_turn_and_river_inclusion_probabilities_match_closed_form() {
+        fn run_case(available_count: usize, target_street: Street) {
+            let all_cards = crate::nlhe::NlheDeck::new(&[]).unwrap().available_cards();
+            let known_cards = all_cards[available_count..].to_vec();
+            let mut config = NlheConfig::six_max_default();
+            config.player_count = 2;
+            let (game, root) = NlheMccfrGame::new(
+                config, 0, &known_cards,
+                crate::nlhe_mccfr::ExactHeadsUpAbstraction::new(ExactHeadsUpBuckets),
+            ).unwrap();
+
+            let mut state = root.clone();
+            for card in &all_cards[..4] {
+                let remaining = state.deal.available_cards();
+                let position = remaining.iter().position(|candidate| candidate == card).unwrap();
+                state = game.sample_chance(
+                    &state, (position as f64 + 0.5) / remaining.len() as f64,
+                ).unwrap().0;
+            }
+
+            let sb_preflop = game.decision_view(&state).unwrap();
+            let preflop_actions = sb_preflop.action_count();
+            let call = sb_preflop.actions().iter()
+                .position(|action| *action == PlayerAction::Call).unwrap();
+            state = game.apply_action(&state, call).unwrap();
+            let bb_preflop = game.decision_view(&state).unwrap();
+            let check = bb_preflop.actions().iter()
+                .position(|action| *action == PlayerAction::Check).unwrap();
+            state = game.apply_action(&state, check).unwrap();
+
+            for _ in 0..4 {
+                state = game.sample_chance(&state, 0.0).unwrap().0;
+            }
+            let bb_flop = game.decision_view(&state).unwrap();
+            let check = bb_flop.actions().iter()
+                .position(|action| *action == PlayerAction::Check).unwrap();
+            state = game.apply_action(&state, check).unwrap();
+            let sb_flop = game.decision_view(&state).unwrap();
+            let flop_actions = sb_flop.action_count();
+            let check = sb_flop.actions().iter()
+                .position(|action| *action == PlayerAction::Check).unwrap();
+            state = game.apply_action(&state, check).unwrap();
+
+            let mut turn_actions = 1_usize;
+            for _ in 0..2 {
+                state = game.sample_chance(&state, 0.0).unwrap().0;
+            }
+            if target_street == Street::River {
+                let bb_turn = game.decision_view(&state).unwrap();
+                let check = bb_turn.actions().iter()
+                    .position(|action| *action == PlayerAction::Check).unwrap();
+                state = game.apply_action(&state, check).unwrap();
+                let sb_turn = game.decision_view(&state).unwrap();
+                turn_actions = sb_turn.action_count();
+                let check = sb_turn.actions().iter()
+                    .position(|action| *action == PlayerAction::Check).unwrap();
+                state = game.apply_action(&state, check).unwrap();
+                for _ in 0..2 {
+                    state = game.sample_chance(&state, 0.0).unwrap().0;
+                }
+            }
+
+            let target_view = game.decision_view(&state).unwrap();
+            assert_eq!(target_view.player, 1);
+            assert_eq!(target_view.information_set.street, target_street);
+            let probability = game.average_strategy_inclusion_probability_with_store(
+                &root, target_view.information_set, 1, &InformationSetStore::new(),
+            ).unwrap().unwrap();
+
+            let n = available_count as f64;
+            let m = n - 4.0;
+            let board_combinations = m * (m - 1.0) * (m - 2.0) / 6.0;
+            let mut board_probability = 1.0 / board_combinations;
+            board_probability /= m - 3.0;
+            let mut opponent_action_probability =
+                1.0 / preflop_actions as f64 / flop_actions as f64;
+            if target_street == Street::River {
+                board_probability /= m - 4.0;
+                opponent_action_probability /= turn_actions as f64;
+            }
+            let board_cards = target_street.board_card_count() as f64;
+            let remaining_for_opponent = n - 2.0 - board_cards;
+            let opponent_hand_count =
+                remaining_for_opponent * (remaining_for_opponent - 1.0) / 2.0;
+            let assignment_probability =
+                4.0 / (n * (n - 1.0) * (n - 2.0) * (n - 3.0));
+            let expected = opponent_hand_count * assignment_probability
+                * board_probability * opponent_action_probability;
+            assert!((probability - expected).abs() < 1e-12,
+                "{target_street:?}: actual {probability}, expected {expected}");
+        }
+
+        run_case(10, Street::Turn);
+        run_case(12, Street::River);
+    }
+
+    #[test]
     fn exact_heads_up_second_actor_inclusion_probability_counts_deal_and_action() {
         let all_cards = crate::nlhe::NlheDeck::new(&[]).unwrap().available_cards();
         let known_cards = all_cards[4..].to_vec();
