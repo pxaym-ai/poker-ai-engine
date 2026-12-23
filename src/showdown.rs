@@ -211,7 +211,7 @@ pub fn settle_showdown_with_rules(
         let base_share = net_units / winners.len() as u64;
         let odd_units = (net_units % winners.len() as u64) as usize;
         for (winner_order, winner) in winners.into_iter().enumerate() {
-            let awarded_units = base_share + u64::from(winner_order < odd_units);
+            let awarded_units = base_share + if winner_order < odd_units { 1 } else { 0 };
             payouts[winner] += awarded_units as f64 * chip_unit_bb;
         }
     }
@@ -574,6 +574,92 @@ mod tests {
         assert!((result.uncalled_refunds_bb[0] - 1e-10).abs() < 1e-20);
         assert!((result.total_pot_bb - 2e-10).abs() < 1e-20);
         assert!((result.utilities.iter().sum::<f64>()).abs() < 1e-20);
+    }
+
+
+    #[test]
+    fn odd_chip_goes_to_first_tied_winner_left_of_button() {
+        let players = [
+            player(0.01, false),
+            player(0.01, false),
+            player(0.01, true),
+        ];
+        let hands = [
+            [c(Rank::Two, Suit::Clubs), c(Rank::Three, Suit::Clubs)],
+            [c(Rank::Four, Suit::Diamonds), c(Rank::Five, Suit::Diamonds)],
+            [c(Rank::Six, Suit::Hearts), c(Rank::Seven, Suit::Hearts)],
+        ];
+        let royal_board = [
+            c(Rank::Ten, Suit::Spades), c(Rank::Jack, Suit::Spades),
+            c(Rank::Queen, Suit::Spades), c(Rank::King, Suit::Spades),
+            c(Rank::Ace, Suit::Spades),
+        ];
+
+        // Three one-cent contributions form a three-chip pot. Two live
+        // players tie, so one indivisible chip must be awarded clockwise.
+        let result = settle_showdown_with_rules(
+            &players, &hands, &royal_board, 0.0, None, 0, 0.01,
+        ).unwrap();
+        assert!((result.utilities[0] - 0.01).abs() < EPSILON);
+        assert!((result.utilities[1] - 0.00).abs() < EPSILON);
+        assert!((result.utilities[2] + 0.01).abs() < EPSILON);
+        assert!((result.utilities.iter().sum::<f64>()).abs() < EPSILON);
+
+        // Move the button: seat zero is now first clockwise among the tied
+        // winners and receives the odd chip instead.
+        let moved_button = settle_showdown_with_rules(
+            &players, &hands, &royal_board, 0.0, None, 1, 0.01,
+        ).unwrap();
+        assert!((moved_button.utilities[0] - 0.01).abs() < EPSILON);
+        assert!((moved_button.utilities[1] - 0.00).abs() < EPSILON);
+    }
+
+    #[test]
+    fn showdown_rake_rounds_down_to_chip_unit_and_preserves_conservation() {
+        let players = [
+            player(0.01, false),
+            player(0.01, false),
+            player(0.01, true),
+        ];
+        let hands = [
+            [c(Rank::Two, Suit::Clubs), c(Rank::Three, Suit::Clubs)],
+            [c(Rank::Four, Suit::Diamonds), c(Rank::Five, Suit::Diamonds)],
+            [c(Rank::Six, Suit::Hearts), c(Rank::Seven, Suit::Hearts)],
+        ];
+        let royal_board = [
+            c(Rank::Ten, Suit::Spades), c(Rank::Jack, Suit::Spades),
+            c(Rank::Queen, Suit::Spades), c(Rank::King, Suit::Spades),
+            c(Rank::Ace, Suit::Spades),
+        ];
+        let result = settle_showdown_with_rules(
+            &players, &hands, &royal_board, 0.5, None, 0, 0.01,
+        ).unwrap();
+        assert!((result.total_pot_bb - 0.03).abs() < EPSILON);
+        assert!((result.rake_bb - 0.01).abs() < EPSILON);
+        assert!((result.utilities.iter().sum::<f64>() + result.rake_bb).abs() < EPSILON);
+    }
+
+    #[test]
+    fn rules_settlement_rejects_non_chip_aligned_contributions_and_bad_button() {
+        let players = [player(1.001, false), player(1.0, false)];
+        let hands = [
+            [c(Rank::Two, Suit::Clubs), c(Rank::Three, Suit::Clubs)],
+            [c(Rank::Four, Suit::Diamonds), c(Rank::Five, Suit::Diamonds)],
+        ];
+        let royal_board = [
+            c(Rank::Ten, Suit::Spades), c(Rank::Jack, Suit::Spades),
+            c(Rank::Queen, Suit::Spades), c(Rank::King, Suit::Spades),
+            c(Rank::Ace, Suit::Spades),
+        ];
+        assert_eq!(
+            settle_showdown_with_rules(&players, &hands, &royal_board, 0.0, None, 0, 0.01),
+            Err(ShowdownError::ContributionNotAligned)
+        );
+        let aligned = [player(1.0, false), player(1.0, false)];
+        assert_eq!(
+            settle_showdown_with_rules(&aligned, &hands, &royal_board, 0.0, None, 2, 0.01),
+            Err(ShowdownError::InvalidButton)
+        );
     }
 
     #[test]
