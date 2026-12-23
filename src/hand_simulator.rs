@@ -56,6 +56,10 @@ pub struct HandSimulator {
 
 impl HandSimulator {
     pub fn new(config: NlheConfig, button: usize, seed: u64) -> Result<Self, HandSimulatorError> {
+        // Validate the seat count before allocating the uniform stack vector.
+        config.validate().map_err(|error| {
+            HandSimulatorError::Setup(HandSetupError::InvalidConfig(error))
+        })?;
         let stacks = vec![config.starting_stack_bb; config.player_count];
         Self::new_with_stacks(config, button, seed, &stacks)
     }
@@ -323,6 +327,18 @@ mod tests {
             hand.apply_action(actor, PlayerAction::Fold).unwrap();
         }
         assert_eq!(hand.result().unwrap().board.len(), 0);
+    }
+
+    #[test]
+    fn simulator_rejects_unbounded_player_count_before_allocating_stacks() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = usize::MAX;
+        assert_eq!(
+            HandSimulator::new(config, 0, 1),
+            Err(HandSimulatorError::Setup(
+                HandSetupError::InvalidConfig(crate::nlhe::NlheConfigError::InvalidPlayerCount)
+            ))
+        );
     }
 
     #[test]
