@@ -4604,14 +4604,31 @@ mod tests {
         postflop_state = fold_game.apply_action(&postflop_state, fold).unwrap();
         let postflop_fold_utilities =
             fold_game.fold_terminal_utility(&postflop_state).unwrap();
-        let mut contributions: Vec<f64> = postflop_state.betting.players().iter()
+        let players = postflop_state.betting.players();
+        let mut contributions: Vec<f64> = players.iter()
             .map(|player| player.total_committed_bb).collect();
         contributions.sort_by(f64::total_cmp);
         let committed: f64 = contributions.iter().sum();
         let uncalled = (contributions[1] - contributions[0]).max(0.0);
         let contestable_pot = committed - uncalled;
+        let expected_rake = contestable_pot * 0.03;
+        let winner = players.iter().position(|player| !player.folded).unwrap();
+
+        // Check each seat's exact net utility, not only aggregate rake
+        // conservation. This catches a winner/loser payout being misrouted.
+        for (index, player) in players.iter().enumerate() {
+            let expected = if index == winner {
+                contestable_pot - expected_rake + uncalled
+                    - player.total_committed_bb
+            } else {
+                -player.total_committed_bb
+            };
+            assert!((postflop_fold_utilities[index] - expected).abs() < 1e-8,
+                "player {index}: actual {}, expected {expected}",
+                postflop_fold_utilities[index]);
+        }
         assert!((postflop_fold_utilities.iter().sum::<f64>()
-            + contestable_pot * 0.03).abs() < 1e-8);
+            + expected_rake).abs() < 1e-8);
     }
 
     /// Diagnostic only: this uses 169-class private hands and exact public-board

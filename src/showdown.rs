@@ -304,6 +304,26 @@ mod tests {
     }
 
     #[test]
+    fn postflop_fold_respects_rake_cap_after_uncalled_refund() {
+        let players = [
+            player(100.0, false),
+            player(60.0, true),
+            player(40.0, true),
+        ];
+        let result = settle_fold(&players, 0.03, Some(2.0), true).unwrap();
+
+        // Return 40 BB first; the 160 BB contestable pot would rake 4.8 BB,
+        // but the configured 2 BB cap is applied to the whole hand.
+        assert!((result.uncalled_refunds_bb[0] - 40.0).abs() < EPSILON);
+        assert!((result.total_pot_bb - 160.0).abs() < EPSILON);
+        assert!((result.rake_bb - 2.0).abs() < EPSILON);
+        assert!((result.utilities[0] - 98.0).abs() < EPSILON);
+        assert!((result.utilities[1] + 60.0).abs() < EPSILON);
+        assert!((result.utilities[2] + 40.0).abs() < EPSILON);
+        assert!((result.utilities.iter().sum::<f64>() + result.rake_bb).abs() < EPSILON);
+    }
+
+    #[test]
     fn fold_settlement_requires_exactly_one_active_player() {
         let players = [player(10.0, false), player(10.0, false)];
         assert_eq!(
