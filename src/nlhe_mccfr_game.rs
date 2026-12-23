@@ -9,7 +9,7 @@ use crate::betting_round::{
 use crate::cfr_traversal::CfrTraversalError;
 use crate::hand_setup::{initialize_hand, HandSetupError};
 use crate::lazy_mccfr::{exact_traversal_inclusion_probability, LazyMccfrGame, LazyMccfrNode, LazyMccfrSolver, LazyMccfrIterationStats};
-use crate::information_set::{BettingHistoryEventKey, BettingHistoryInterner, InformationSetStore};
+use crate::information_set::{BettingHistoryInterner, InformationSetStore};
 use std::sync::Mutex;
 use crate::nlhe::{
     NlheConfig, NlheLazyDealError, NlheLazyDealState, NlheDealPhase,
@@ -1736,7 +1736,7 @@ mod tests {
             action: usize,
         ) -> Result<Self::State, CfrTraversalError> {
             let actor = self.game.node(&state.0)?;
-            let next = self.game.apply_action(&state.0, action).unwrap_or_else(|error| {
+            let next = self.game.apply_action(&state.0, action).unwrap_or_else(|_error| {
                 panic!(
                     "NLHE traversal action failed: actor={actor:?}, action={action}, phase={:?}, current={:?}, complete={}",
                     state.0.deal_phase(),
