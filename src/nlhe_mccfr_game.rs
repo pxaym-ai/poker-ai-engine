@@ -4264,8 +4264,8 @@ mod tests {
                 crate::nlhe_mccfr::HeadsUpHandClassAbstraction<ExactHeadsUpBuckets>
             >,
             seed: u64,
-            use_trained_policy: bool,
-        ) -> (f64, u64, u64) {
+            trained_player: Option<usize>,
+        ) -> ([f64; 2], u64, u64) {
             let game = solver.game();
             let mut state = solver.root_state().clone();
             let mut chance_rng = EvalRng::seeded(seed ^ 0xA11C_E5EED);
@@ -4277,7 +4277,7 @@ mod tests {
                     LazyMccfrNode::Terminal { utilities } => {
                         assert_eq!(utilities.len(), 2);
                         assert!(utilities.iter().all(|value| value.is_finite()));
-                        return (utilities[0], covered, missing);
+                        return ([utilities[0], utilities[1]], covered, missing);
                     }
                     LazyMccfrNode::Chance => {
                         state = game.sample_chance(&state, chance_rng.next_f64()).unwrap().0;
@@ -4285,7 +4285,7 @@ mod tests {
                     LazyMccfrNode::Decision { player, .. } => {
                         let view = game.decision_view(&state).unwrap();
                         assert_eq!(view.player, player);
-                        let action_index = if use_trained_policy && player == 0 {
+                        let action_index = if trained_player == Some(player) {
                             match solver.average_policy_for_state(&state).unwrap() {
                                 Some(policy) => {
                                     covered += 1;
@@ -4323,21 +4323,25 @@ mod tests {
         }
 
         const EVALUATION_HANDS: u64 = 500;
-        let mut trained_values = Vec::with_capacity(EVALUATION_HANDS as usize);
-        let mut baseline_values = Vec::with_capacity(EVALUATION_HANDS as usize);
-        let mut paired_differences = Vec::with_capacity(EVALUATION_HANDS as usize);
-        let mut policy_covered = 0_u64;
-        let mut policy_missing = 0_u64;
+        let mut trained_values: [Vec<f64>; 2] = std::array::from_fn(|_| Vec::with_capacity(EVALUATION_HANDS as usize));
+        let mut baseline_values: [Vec<f64>; 2] = std::array::from_fn(|_| Vec::with_capacity(EVALUATION_HANDS as usize));
+        let mut paired_differences: [Vec<f64>; 2] = std::array::from_fn(|_| Vec::with_capacity(EVALUATION_HANDS as usize));
+        let mut policy_covered = [0_u64; 2];
+        let mut policy_missing = [0_u64; 2];
         for seed in 1..=EVALUATION_HANDS {
-            let (trained_ev, covered, missing) =
-                play_evaluation_hand(&solver, seed, true);
-            let (baseline_ev, _, _) =
-                play_evaluation_hand(&solver, seed, false);
-            trained_values.push(trained_ev);
-            baseline_values.push(baseline_ev);
-            paired_differences.push(trained_ev - baseline_ev);
-            policy_covered += covered;
-            policy_missing += missing;
+            for trained_player in 0..2 {
+                let (trained_utilities, covered, missing) =
+                    play_evaluation_hand(&solver, seed, Some(trained_player));
+                let (baseline_utilities, _, _) =
+                    play_evaluation_hand(&solver, seed, None);
+                trained_values[trained_player].push(trained_utilities[trained_player]);
+                baseline_values[trained_player].push(baseline_utilities[trained_player]);
+                paired_differences[trained_player].push(
+                    trained_utilities[trained_player] - baseline_utilities[trained_player],
+                );
+                policy_covered[trained_player] += covered;
+                policy_missing[trained_player] += missing;
+            }
         }
         fn mean_and_ci(values: &[f64]) -> (f64, f64) {
             let mean = values.iter().sum::<f64>() / values.len() as f64;
@@ -4346,25 +4350,29 @@ mod tests {
             let half_width = 1.96 * (variance / values.len() as f64).sqrt();
             (mean, half_width)
         }
-        let (trained_mean, trained_ci) = mean_and_ci(&trained_values);
-        let (baseline_mean, baseline_ci) = mean_and_ci(&baseline_values);
-        let (difference_mean, difference_ci) = mean_and_ci(&paired_differences);
-        let policy_queries = policy_covered + policy_missing;
-        let coverage = if policy_queries == 0 {
-            0.0
-        } else {
-            policy_covered as f64 / policy_queries as f64
-        };
-        assert!(policy_covered > 0);
-        assert!(baseline_ci > 0.0, "random baseline must exercise more than one outcome");
-        println!(
-            "HU 100BB empirical EV vs uniform random ({} paired hands): trained={:.4} BB +/- {:.4}, random={:.4} BB +/- {:.4}, paired_delta={:.4} BB +/- {:.4}, trained_policy_coverage={:.2}% ({}/{} decisions)",
-            EVALUATION_HANDS,
-            trained_mean, trained_ci,
-            baseline_mean, baseline_ci,
-            difference_mean, difference_ci,
-            coverage * 100.0, policy_covered, policy_queries,
-        );
+        for player in 0..2 {
+            let (trained_mean, trained_ci) = mean_and_ci(&trained_values[player]);
+            let (baseline_mean, baseline_ci) = mean_and_ci(&baseline_values[player]);
+            let (difference_mean, difference_ci) = mean_and_ci(&paired_differences[player]);
+            let policy_queries = policy_covered[player] + policy_missing[player];
+            let coverage = if policy_queries == 0 {
+                0.0
+            } else {
+                policy_covered[player] as f64 / policy_queries as f64
+            };
+            assert!(policy_covered[player] > 0);
+            assert!(baseline_ci > 0.0,
+                "random baseline for player {player} must exercise more than one outcome");
+            println!(
+                "HU 100BB empirical EV vs uniform random, player {} ({} paired hands): trained={:.4} BB +/- {:.4}, random={:.4} BB +/- {:.4}, paired_delta={:.4} BB +/- {:.4}, trained_policy_coverage={:.2}% ({}/{} decisions)",
+                player,
+                EVALUATION_HANDS,
+                trained_mean, trained_ci,
+                baseline_mean, baseline_ci,
+                difference_mean, difference_ci,
+                coverage * 100.0, policy_covered[player], policy_queries,
+            );
+        }
     }
 
     #[test]
