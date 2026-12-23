@@ -5105,4 +5105,43 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn heads_up_preflop_root_training_with_rank_suit_abstraction_accumulates_postflop_average_policy() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.starting_stack_bb = 100.0;
+        config.ante_bb = 0.0;
+        config.rake_fraction = 0.03;
+        config.rake_cap_bb = None;
+
+        let mut solver = NlheHeadsUpSolver::new(
+            config,
+            0,
+            &[],
+            crate::nlhe_mccfr::HeadsUpPostflopRankSuitAbstraction::new(ExactHeadsUpBuckets),
+            0x51A7_E6,
+        ).unwrap();
+
+        solver.run_iterations(12).unwrap();
+        let average = solver.store().accumulated_average_strategy_snapshot().unwrap();
+
+        let flop = average.keys().filter(|key| key.street == Street::Flop).count();
+        let turn = average.keys().filter(|key| key.street == Street::Turn).count();
+        let river = average.keys().filter(|key| key.street == Street::River).count();
+
+        assert!(
+            flop > 0,
+            "rank/suit abstraction preflop-root HU training did not accumulate any flop average-policy information sets; turn={turn}, river={river}"
+        );
+        assert!(
+            average.values().all(|strategy| {
+                !strategy.is_empty()
+                    && strategy.iter().all(|probability| probability.is_finite() && *probability >= 0.0)
+                    && (strategy.iter().sum::<f64>() - 1.0).abs() < 1e-8
+            }),
+            "rank/suit postflop average strategies must remain finite, nonnegative, and normalized"
+        );
+    }
+
 }
