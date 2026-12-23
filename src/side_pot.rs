@@ -308,6 +308,34 @@ mod tests {
     }
 
     #[test]
+    fn chip_grid_side_pots_match_exact_layer_calculation_across_randomized_hands() {
+        for seed in 1_u64..=2048 {
+            let count = 2 + (seed as usize % 8);
+            let mut state = seed ^ 0xA24BAED4963EE407;
+            let mut next = || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state
+            };
+            let mut players = Vec::with_capacity(count);
+            players.push(player(1.0 + (next() % 100) as f64 * 0.25, false));
+            for _ in 1..count {
+                players.push(player((next() % 101) as f64 * 0.25, next() % 4 == 0));
+            }
+
+            let expected = calculate_side_pots(&players).unwrap();
+            let actual = calculate_side_pots_with_chip_unit(&players, 0.25).unwrap();
+            assert_eq!(actual.len(), expected.len(), "pot count at seed {seed}");
+            for (a, e) in actual.iter().zip(expected.iter()) {
+                assert!((a.amount_bb - e.amount_bb).abs() < EPSILON, "pot amount at seed {seed}");
+                assert!((a.cap_bb - e.cap_bb).abs() < EPSILON, "pot cap at seed {seed}");
+                assert_eq!(a.eligible_players, e.eligible_players, "eligible set at seed {seed}");
+            }
+        }
+    }
+
+    #[test]
     fn randomized_side_pots_match_independent_layer_oracle() {
         // The oracle computes each contribution band from scratch, rather
         // than calling calculate_side_pots or sharing its contributor loop.
