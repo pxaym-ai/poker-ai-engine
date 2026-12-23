@@ -132,7 +132,7 @@ pub fn deal_holdem(player_count: usize, seed: u64) -> Result<HoldemDeal, DealErr
 
     let mut rng = XorShift64::new(seed);
     for index in (1..deck.len()).rev() {
-        let swap_index = (rng.next() as usize) % (index + 1);
+        let swap_index = rng.next_bounded((index + 1) as u64) as usize;
         deck.swap(index, swap_index);
     }
 
@@ -576,6 +576,19 @@ impl XorShift64 {
         self.state = value;
         value
     }
+
+    /// Uniformly sample an integer in [0, upper) using rejection sampling.
+    /// This avoids modulo bias in Fisher-Yates deck shuffling.
+    fn next_bounded(&mut self, upper: u64) -> u64 {
+        assert!(upper > 0);
+        let threshold = upper.wrapping_neg() % upper;
+        loop {
+            let value = self.next();
+            if value >= threshold {
+                return value % upper;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -714,6 +727,16 @@ mod tests {
         assert_eq!(config.starting_stack_bb, 100.0);
         assert_eq!(config.rake_fraction, 0.03);
         assert_eq!(config.rake_cap_bb, None);
+    }
+
+    #[test]
+    fn bounded_rng_outputs_only_values_inside_requested_range() {
+        let mut rng = XorShift64::new(0xB0A1DED);
+        for upper in 1..=52 {
+            for _ in 0..2048 {
+                assert!(rng.next_bounded(upper) < upper);
+            }
+        }
     }
 
     #[test]
