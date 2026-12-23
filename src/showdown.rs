@@ -309,6 +309,30 @@ mod tests {
     }
 
     #[test]
+    fn multiway_side_pots_apply_rake_once_across_all_eligible_contributions() {
+        let players = [
+            player(100.0, false),
+            player(100.0, false),
+            player(50.0, true),
+        ];
+        let hands = [
+            [c(Rank::Ace, Suit::Spades), c(Rank::Ace, Suit::Hearts)],
+            [c(Rank::King, Suit::Spades), c(Rank::King, Suit::Hearts)],
+            [c(Rank::Queen, Suit::Spades), c(Rank::Queen, Suit::Hearts)],
+        ];
+        let result = settle_showdown(&players, &hands, &board(), 0.03, None).unwrap();
+
+        // 150 BB main pot plus 100 BB side pot; the folded player's
+        // contribution remains in the main pot but cannot win either pot.
+        assert!((result.total_pot_bb - 250.0).abs() < EPSILON);
+        assert!((result.rake_bb - 7.5).abs() < EPSILON);
+        assert!((result.utilities[0] - 142.5).abs() < EPSILON);
+        assert!((result.utilities[1] + 100.0).abs() < EPSILON);
+        assert!((result.utilities[2] + 50.0).abs() < EPSILON);
+        assert!((result.utilities.iter().sum::<f64>() + result.rake_bb).abs() < EPSILON);
+    }
+
+    #[test]
     fn returns_unique_uncalled_excess_before_awarding_pot() {
         let players = [player(100.0, false), player(50.0, false)];
         let hands = [
