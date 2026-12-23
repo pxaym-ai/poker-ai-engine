@@ -377,10 +377,7 @@ impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
     }
 
     fn preflop_heads_up_second_actor_information_set_is_unique(&self) -> bool {
-        // Exact private-combo identity plus the collision-free complete
-        // betting-history ID prevents a later preflop response from aliasing
-        // the response immediately after the opponent's first action.
-        true
+        self.inner.preflop_heads_up_second_actor_information_set_is_unique()
     }
 
     fn postflop_heads_up_second_actor_information_set_is_unique(&self) -> bool {
