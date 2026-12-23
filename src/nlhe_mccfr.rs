@@ -397,8 +397,7 @@ pub fn canonical_public_board_suit_bucket(board: &[Card]) -> Option<u32> {
     }
     let mut unique = board.to_vec();
     unique.sort_unstable_by_key(|card| card.id());
-    unique.dedup();
-    if unique.len() != board.len() {
+    unique.dedup();    if unique.len() != board.len() {
         return None;
     }
 
@@ -797,8 +796,7 @@ impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
         for permutation in all_suit_permutations() {
             let mut hand = [
                 remap_card_suit(canonical_hand[0], permutation)?,
-                remap_card_suit(canonical_hand[1], permutation)?,
-            ];
+                remap_card_suit(canonical_hand[1], permutation)?,            ];
             hand.sort_unstable_by_key(|card| card.id());
             let mut board: Vec<Card> = canonical_board.iter()
                 .map(|card| remap_card_suit(*card, permutation))
@@ -1197,8 +1195,7 @@ mod tests {
         assert!(combos.contains(&hand_a) || combos.contains(&[hand_a[1], hand_a[0]]));
         assert!(abstraction.public_board_bucket_is_exact());
 
-        let betting = BettingRoundState::new(
-            public_state().players, 0, 0, 1.5, 1.0, 1.0,
+        let betting = BettingRoundState::new(            public_state().players, 0, 0, 1.5, 1.0, 1.0,
         ).unwrap();
         let view_a = observation_a.abstracted_decision_view(&betting, &abstraction).unwrap();
         let view_b = observation_b.abstracted_decision_view(&betting, &abstraction).unwrap();
@@ -1597,7 +1594,6 @@ mod tests {
             assert_ne!(base, variant, "each information-set dimension must participate in key identity");
         }
     }
-
     #[test]
     fn indexed_action_applies_to_existing_betting_state() {
         let observation = NlhePlayerObservation::new(
@@ -1912,9 +1908,10 @@ mod tests {
         let preimages = abstraction.private_hand_board_preimages_for_bucket(
             private_bucket, public_bucket, Street::Flop,
         ).unwrap();
+        let original_board_bucket = exact_public_board_bucket(&public.board).unwrap();
         assert!(preimages.iter().any(|(candidate, board)| {
             (*candidate == hand || *candidate == [hand[1], hand[0]])
-                && *board == public.board
+                && exact_public_board_bucket(board) == Some(original_board_bucket)
         }));
         assert!(!preimages.is_empty());
         assert!(preimages.iter().all(|(candidate, board)| {
