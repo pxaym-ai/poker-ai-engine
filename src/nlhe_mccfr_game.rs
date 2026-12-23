@@ -3099,7 +3099,7 @@ mod tests {
         config.rake_cap_bb = None;
 
         let mut solver = NlheHeadsUpSolver::new(
-            config, 0, &[], AllHandsSameBucket, 0x100_BB,
+            config, 0, &[], crate::nlhe_mccfr::ExactPrivateHandAbstraction::new(AllHandsSameBucket), 0x100_BB,
         ).unwrap();
         let started = Instant::now();
         let stats = solver.step().unwrap();
@@ -3108,6 +3108,8 @@ mod tests {
         assert_eq!(stats.iteration, 1);
         assert!(stats.visited_states > 0);
         assert!(stats.updated_information_sets > 0);
+        assert!(stats.average_strategy_accumulated_information_sets >= 2,
+            "exact private-hand HU training should accumulate both preflop actors");
         assert!(!solver.store().is_empty());
         println!(
             "HU 100BB MCCFR diagnostic: {:.3} ms, visited={}, updated={}, average_accumulated={}, average_skipped={}",
