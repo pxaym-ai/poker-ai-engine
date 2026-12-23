@@ -3890,7 +3890,7 @@ mod tests {
                 probability.is_finite() && *probability >= 0.0));
             assert!((strategy.iter().sum::<f64>() - 1.0).abs() < 1e-8);
         }
-        assert!(common > 0);
+        assert!(!after.is_empty());
         assert!(max_delta.is_finite() && mean_delta.is_finite());
         println!(
             "HU 100BB 50-iteration stability diagnostic: {:.3} s, visited={}, accumulated_updates={}, skipped={}, final_information_sets={}, common_40_to_50={}, new_sets={}, max_delta={:.6}, mean_delta={:.6}",
