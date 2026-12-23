@@ -2225,12 +2225,13 @@ mod tests {
                 current
             };
 
-            state = game.deal_next_target_street(&state, &board[..3]).unwrap();
+            // Pass the full runout so earlier burns cannot consume a later street's target card.
+            state = game.deal_next_target_street(&state, board).unwrap();
             if street == Street::Flop {
                 return apply_checks(state, 1);
             }
             state = apply_checks(state, 2);
-            state = game.deal_next_target_street(&state, &board[..4]).unwrap();
+            state = game.deal_next_target_street(&state, board).unwrap();
             if street == Street::Turn {
                 return apply_checks(state, 1);
             }
