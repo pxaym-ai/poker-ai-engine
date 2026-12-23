@@ -167,12 +167,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_unique_folded_top_contribution_with_no_matching_player() {
+    fn unique_folded_top_contribution_is_dead_money_for_remaining_player() {
         let players = [player(100.0, true), player(50.0, false)];
-        assert_eq!(
-            calculate_side_pots(&players),
-            Err(SidePotError::NoEligiblePlayerForPot)
-        );
+        let pots = calculate_side_pots(&players).unwrap();
+
+        assert_eq!(pots.len(), 1);
+        assert_pot(&pots[0], 150.0, 50.0, &[1]);
     }
 
     
