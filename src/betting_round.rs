@@ -88,6 +88,9 @@ impl BettingRoundState {
             units.is_finite()
                 && (units - units.round()).abs() <= 1e-7_f64.max(units.abs() * 1e-10)
         };
+        if !aligned(pot_bb) || !aligned(current_bet_bb) || !aligned(min_raise_increment_bb) {
+            return Err(BettingRoundError::InvalidAmounts);
+        }
         let mut maximum_commitment = 0.0_f64;
         for player in &players {
             if !player.stack_bb.is_finite() || player.stack_bb < 0.0
@@ -435,6 +438,19 @@ mod tests {
         assert_eq!(round, before);
         round.apply_action(0, PlayerAction::BetTo(1.01)).unwrap();
         assert!((round.players()[0].committed_this_street_bb - 1.01).abs() < EPSILON);
+    }
+
+    #[test]
+    fn chip_unit_round_rejects_off_grid_pot_and_raise_increment() {
+        let players = vec![player(10.0, 0.0, false, false), player(10.0, 0.0, false, false)];
+        assert_eq!(
+            BettingRoundState::new_with_chip_unit(players.clone(), 0, 0, 0.005, 0.0, 1.0, 0.01),
+            Err(BettingRoundError::InvalidAmounts)
+        );
+        assert_eq!(
+            BettingRoundState::new_with_chip_unit(players, 0, 0, 0.0, 0.0, 1.005, 0.01),
+            Err(BettingRoundError::InvalidAmounts)
+        );
     }
 
     #[test]
