@@ -446,6 +446,14 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                     };
                     preimages
                 };
+            let available = root.deal.available_cards();
+            let preimages: Vec<([Card; 2], Vec<Card>)> = preimages.into_iter()
+                .filter(|(hand, board)| {
+                    hand.iter().all(|card| available.contains(card))
+                        && board.iter().all(|card| available.contains(card))
+                        && board.iter().all(|card| !hand.contains(card))
+                })
+                .collect();
             let preimage_multiplicity =
                 if self.abstraction.private_hand_board_preimages_are_uniform_suit_orbit() {
                     preimages.len() as f64
@@ -458,7 +466,6 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                 } else {
                     preimages
                 };
-            let available = root.deal.available_cards();
             if available.len() < 8 {
                 return Ok(None);
             }
