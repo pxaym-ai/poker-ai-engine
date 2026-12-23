@@ -1131,6 +1131,7 @@ impl NlheDecisionView {
         betting.apply_action(self.player, action)?;
         Ok(())
     }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1984,7 +1985,5 @@ mod tests {
         assert_eq!(observed_preimages, legal_combos,
             "all legal concrete hands must occur exactly once across the bucket preimages");
     }
-
-}
 
 }
