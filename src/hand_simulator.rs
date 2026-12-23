@@ -1,5 +1,5 @@
 use crate::betting_round::{BettingRoundError, BettingRoundState, PlayerAction};
-use crate::hand_setup::{initialize_hand, initialize_hand_with_stacks, HandSetupError};
+use crate::hand_setup::{initialize_hand_with_stacks, HandSetupError};
 use crate::nlhe::{deal_holdem, DealError, HoldemDeal, NlheConfig, PublicPlayerState};
 use crate::showdown::{settle_fold, settle_showdown, ShowdownError, ShowdownResult};
 use crate::street::Street;
