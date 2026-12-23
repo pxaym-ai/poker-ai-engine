@@ -506,6 +506,10 @@ impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
         true
     }
 
+    fn private_hand_combos_for_bucket(&self, bucket: u32) -> Option<Vec<[Card; 2]>> {
+        exact_private_hand_from_bucket(bucket).map(|hand| vec![hand])
+    }
+
     fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
         self.inner.public_state_bucket(observation)
     }
@@ -577,15 +581,13 @@ impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
         self.inner.betting_history_bucket(observation)
     }
 
-    fn preflop_first_actor_information_set_is_root_only(&self) -> bool {
-        self.inner.preflop_first_actor_information_set_is_root_only()
-    }
+    fn preflop_first_actor_information_set_is_root_only(&self) -> bool { true }
 
     fn preflop_private_hand_bucket_is_order_invariant(&self) -> bool { true }
 
-    fn preflop_heads_up_second_actor_information_set_is_unique(&self) -> bool {
-        self.inner.preflop_heads_up_second_actor_information_set_is_unique()
-    }
+    fn preflop_heads_up_second_actor_information_set_is_unique(&self) -> bool { true }
+
+    fn postflop_heads_up_second_actor_information_set_is_unique(&self) -> bool { true }
 }
 
 /// Heads-up abstraction that merges the 1,326 concrete hole-card combos
