@@ -587,7 +587,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn exact_private_hand_bucket_round_trips_all_1326_combinations() {
         let ranks = [
             Rank::Two, Rank::Three, Rank::Four, Rank::Five, Rank::Six,
