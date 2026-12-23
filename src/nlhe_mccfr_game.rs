@@ -2236,7 +2236,16 @@ mod tests {
                 return apply_checks(state, 1);
             }
             state = apply_checks(state, 2);
-            state = game.deal_next_target_street(&state, board).unwrap();
+            state = game.deal_next_target_street(&state, board).unwrap_or_else(|error| {
+                panic!(
+                    "river deal failed: {error:?}; phase={:?}, board={:?}, target={:?}, available={:?}, betting_complete={}",
+                    state.deal.phase(),
+                    state.deal.board(),
+                    board,
+                    state.deal.available_cards(),
+                    state.betting.is_complete(),
+                )
+            });
             apply_checks(state, 1)
         }
 
