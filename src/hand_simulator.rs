@@ -100,6 +100,35 @@ impl HandSimulator {
     pub fn is_complete(&self) -> bool { self.completed.is_some() }
     pub fn result(&self) -> Option<&CompletedHand> { self.completed.as_ref() }
 
+    /// Build a decision-time observation for the player whose turn it is.
+    /// Only that player's hole cards are included; opponents' private cards
+    /// remain inaccessible through this strategy-facing API.
+    pub fn current_observation(
+        &self,
+    ) -> Result<crate::strategy_observation::StrategyObservation, HandSimulatorError> {
+        if self.completed.is_some() {
+            return Err(HandSimulatorError::HandAlreadyComplete);
+        }
+        let actor = self.current_actor()
+            .ok_or(HandSimulatorError::Betting(BettingRoundError::NoActionAvailable))?;
+        let round = self.round.as_ref()
+            .ok_or(HandSimulatorError::Betting(BettingRoundError::NoActionAvailable))?;
+        let hole_cards = *self.deal.hole_cards.get(actor)
+            .ok_or(HandSimulatorError::InvalidSeed)?;
+        Ok(crate::strategy_observation::StrategyObservation {
+            street: self.street,
+            board: self.board().to_vec(),
+            hero_seat: actor,
+            hole_cards,
+            players: self.players.clone(),
+            button: self.button,
+            pot_bb: round.pot_bb(),
+            current_bet_bb: round.current_bet_bb(),
+            min_raise_increment_bb: round.min_raise_increment_bb(),
+            legal_actions: round.legal_actions()?,
+        })
+    }
+
     pub fn legal_actions(&self) -> Result<Vec<PlayerAction>, HandSimulatorError> {
         if self.completed.is_some() { return Err(HandSimulatorError::HandAlreadyComplete); }
         Ok(self.round.as_ref().ok_or(HandSimulatorError::HandAlreadyComplete)?.legal_actions()?)
