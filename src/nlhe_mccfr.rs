@@ -789,12 +789,10 @@ impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
         let mut preimages = Vec::new();
 
         for permutation in all_suit_permutations() {
-            let Some(mut hand) = Some([
+            let mut hand = [
                 remap_card_suit(canonical_hand[0], permutation)?,
                 remap_card_suit(canonical_hand[1], permutation)?,
-            ]) else {
-                continue;
-            };
+            ];
             hand.sort_unstable_by_key(|card| card.id());
             let mut board: Vec<Card> = canonical_board.iter()
                 .map(|card| remap_card_suit(*card, permutation))
@@ -1062,6 +1060,66 @@ mod tests {
         let view_a = observation_a.abstracted_decision_view(&betting, &abstraction).unwrap();
         let view_b = observation_b.abstracted_decision_view(&betting, &abstraction).unwrap();
         assert_eq!(view_a.information_set, view_b.information_set);
+    }
+
+    #[test]
+    fn heads_up_suit_isomorphic_abstraction_enumerates_joint_preimages() {
+        let hand = [
+            card(Rank::Queen, Suit::Spades),
+            card(Rank::Jack, Suit::Spades),
+        ];
+        let board = vec![
+            card(Rank::Ace, Suit::Spades),
+            card(Rank::King, Suit::Diamonds),
+            card(Rank::Two, Suit::Clubs),
+        ];
+        let mut public = public_state();
+        public.board = board.clone();
+        public.street = Street::Flop;
+        let observation = NlhePlayerObservation::new(0, hand, public).unwrap();
+        let abstraction = HeadsUpSuitIsomorphicAbstraction::new(ObservationOnlyBuckets);
+        let private_bucket = abstraction.private_hand_bucket(&observation);
+        let public_bucket = abstraction.public_state_bucket(&observation);
+
+        assert!(private_bucket < PREFLOP_HAND_CLASS_BUCKET_OFFSET);
+        let preimages = abstraction.private_hand_board_preimages_for_bucket(
+            private_bucket, public_bucket, Street::Flop,
+        ).unwrap();
+        assert!(!preimages.is_empty());
+        assert!(preimages.len() <= 24);
+        let mut unique = std::collections::HashSet::new();
+        for (preimage_hand, preimage_board) in &preimages {
+            assert_eq!(
+                canonical_private_hand_bucket_for_board(*preimage_hand, preimage_board),
+                Some(private_bucket),
+            );
+            assert_eq!(
+                canonical_public_board_suit_bucket(preimage_board),
+                Some(public_bucket),
+            );
+            let hand_key = exact_private_hand_bucket(*preimage_hand).unwrap();
+            let board_key = exact_public_board_bucket(preimage_board).unwrap();
+            assert!(unique.insert((hand_key, board_key)));
+        }
+        let actual_hand_key = exact_private_hand_bucket(hand).unwrap();
+        let actual_board_key = exact_public_board_bucket(&board).unwrap();
+        assert!(preimages.iter().any(|(preimage_hand, preimage_board)| {
+            exact_private_hand_bucket(*preimage_hand) == Some(actual_hand_key)
+                && exact_public_board_bucket(preimage_board) == Some(actual_board_key)
+        }));
+
+        let preflop_observation =
+            NlhePlayerObservation::new(0, hand, public_state()).unwrap();
+        let preflop_bucket = abstraction.private_hand_bucket(&preflop_observation);
+        assert_eq!(
+            preflop_bucket,
+            PREFLOP_HAND_CLASS_BUCKET_OFFSET
+                + preflop_hand_class_bucket(hand).unwrap(),
+        );
+        assert_eq!(
+            abstraction.private_hand_combos_for_bucket(preflop_bucket).unwrap().len(),
+            4,
+        );
     }
 
     #[test]
