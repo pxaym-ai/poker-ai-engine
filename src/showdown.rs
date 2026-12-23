@@ -1,7 +1,7 @@
 use crate::card::Card;
 use crate::evaluator::{evaluate, EvalError, HandValue};
 use crate::nlhe::PublicPlayerState;
-use crate::side_pot::{calculate_side_pots, SidePotError};
+use crate::side_pot::{calculate_side_pots, calculate_side_pots_with_chip_unit, SidePotError};
 use std::collections::HashSet;
 
 const EPSILON: f64 = 1e-9;
@@ -107,24 +107,26 @@ pub fn settle_showdown_with_rules(
     // Refund the unique unmatched top contribution before constructing pots.
     let mut adjusted = players.to_vec();
     let mut refunds = vec![0.0; players.len()];
-    let mut levels: Vec<f64> = players.iter()
-        .map(|player| player.total_committed_bb)
+    let contribution_units: Vec<u64> = players.iter()
+        .map(|player| (player.total_committed_bb / chip_unit_bb).round() as u64)
         .collect();
-    levels.sort_by(f64::total_cmp);
-    levels.dedup_by(|a, b| *a == *b);
+    let mut levels = contribution_units.clone();
+    levels.sort_unstable();
+    levels.dedup();
     if let Some(&highest) = levels.last() {
-        let top: Vec<usize> = players.iter().enumerate()
-            .filter_map(|(i, p)| (p.total_committed_bb == highest).then_some(i))
+        let top: Vec<usize> = contribution_units.iter().enumerate()
+            .filter_map(|(i, units)| (*units == highest).then_some(i))
             .collect();
         if top.len() == 1 && levels.len() >= 2 {
             let second = levels[levels.len() - 2];
-            let refund = (highest - second).max(0.0);
-            adjusted[top[0]].total_committed_bb -= refund;
+            let refund_units = highest - second;
+            let refund = refund_units as f64 * chip_unit_bb;
+            adjusted[top[0]].total_committed_bb = second as f64 * chip_unit_bb;
             refunds[top[0]] = refund;
         }
     }
 
-    let pots = calculate_side_pots(&adjusted)?;
+    let pots = calculate_side_pots_with_chip_unit(&adjusted, chip_unit_bb)?;
     let total_pot_bb: f64 = pots.iter().map(|pot| pot.amount_bb).sum();
     if !total_pot_bb.is_finite() {
         return Err(ShowdownError::InvalidContribution);
@@ -283,30 +285,32 @@ pub fn settle_fold_with_rules(
     }
 
     let mut refunds = vec![0.0; players.len()];
-    let mut levels: Vec<f64> = players.iter()
-        .map(|player| player.total_committed_bb)
+    let contribution_units: Vec<u64> = players.iter()
+        .map(|player| (player.total_committed_bb / chip_unit_bb).round() as u64)
         .collect();
-    levels.sort_by(f64::total_cmp);
-    levels.dedup_by(|a, b| *a == *b);
+    let mut levels = contribution_units.clone();
+    levels.sort_unstable();
+    levels.dedup();
+    let mut refund_units = 0_u64;
     if let Some(&highest) = levels.last() {
-        let top: Vec<usize> = players.iter().enumerate()
-            .filter_map(|(index, player)|
-                (player.total_committed_bb == highest).then_some(index))
+        let top: Vec<usize> = contribution_units.iter().enumerate()
+            .filter_map(|(index, units)| (*units == highest).then_some(index))
             .collect();
         if top.len() == 1 && levels.len() >= 2 {
             let second = levels[levels.len() - 2];
-            refunds[top[0]] = (highest - second).max(0.0);
+            refund_units = highest - second;
+            refunds[top[0]] = refund_units as f64 * chip_unit_bb;
         }
     }
 
-    let contributed: f64 = players.iter()
-        .map(|player| player.total_committed_bb)
+    let contributed_units: u128 = contribution_units.iter()
+        .map(|units| *units as u128)
         .sum();
-    if !contributed.is_finite() {
+    let total_pot_units = contributed_units - refund_units as u128;
+    let total_pot_bb = total_pot_units as f64 * chip_unit_bb;
+    if !total_pot_bb.is_finite() {
         return Err(ShowdownError::InvalidContribution);
     }
-    let refund_total: f64 = refunds.iter().sum();
-    let total_pot_bb = contributed - refund_total;
     let requested_rake = if flop_dealt {
         total_pot_bb * rake_fraction
     } else {
@@ -461,6 +465,23 @@ mod tests {
             settle_fold(&players, 0.03, None, true),
             Err(ShowdownError::InvalidFoldState)
         );
+    }
+
+    #[test]
+    fn rules_settlement_merges_float_drift_before_side_pot_calculation() {
+        let players = [
+            player(0.1 + 0.2, false),
+            player(0.3, false),
+        ];
+        let hands = [
+            [c(Rank::Ace, Suit::Spades), c(Rank::Ace, Suit::Hearts)],
+            [c(Rank::King, Suit::Spades), c(Rank::King, Suit::Hearts)],
+        ];
+        let result = settle_showdown_with_rules(
+            &players, &hands, &board(), 0.0, None, 0, 0.1,
+        ).unwrap();
+        assert!((result.total_pot_bb - 0.6).abs() < 1e-12);
+        assert!((result.utilities[0] + result.utilities[1]).abs() < 1e-12);
     }
 
     #[test]
