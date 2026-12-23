@@ -800,12 +800,9 @@ impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
             if board.len() >= 3 {
                 board[..3].sort_unstable_by_key(|card| card.id());
             }
-            if canonical_public_board_suit_bucket(&board) != Some(public_state_bucket)
-                || canonical_private_hand_bucket_for_board(hand, &board)
-                    != Some(private_hand_bucket)
-            {
-                continue;
-            }
+            // Every global suit relabeling of the canonical representative
+            // is in the same joint equivalence class by construction. Avoid
+            // re-canonicalizing each candidate (which would nest 24x24 scans).
             if !preimages.iter().any(|(known_hand, known_board)|
                 *known_hand == hand && *known_board == board)
             {
