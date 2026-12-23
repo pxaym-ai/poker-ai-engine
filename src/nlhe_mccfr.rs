@@ -1986,4 +1986,202 @@ mod tests {
             "all legal concrete hands must occur exactly once across the bucket preimages");
     }
 
+
+    /// Exhaustively audit all 1,176 legal private hands on one fixed flop.
+    /// For every joint hand/board key, the abstraction's preimage enumerator
+    /// must return exactly the distinct global-suit orbit generated from the
+    /// concrete observation: no missing and no extra hand/board pairs.
+    #[test]
+    fn heads_up_suit_isomorphic_joint_preimages_partition_all_hands_on_flop() {
+        use std::collections::HashSet;
+
+        let board = [
+            card(Rank::Ace, Suit::Spades),
+            card(Rank::King, Suit::Diamonds),
+            card(Rank::Two, Suit::Clubs),
+        ];
+        let abstraction = HeadsUpSuitIsomorphicAbstraction::new(ObservationOnlyBuckets);
+        let mut checked_hands = 0_usize;
+
+        for first in 0..52_u32 {
+            for second in (first + 1)..52_u32 {
+                let hand = [
+                    exact_card_from_id(first).unwrap(),
+                    exact_card_from_id(second).unwrap(),
+                ];
+                if board.contains(&hand[0]) || board.contains(&hand[1]) {
+                    continue;
+                }
+
+                let mut public = public_state();
+                public.street = Street::Flop;
+                public.board = board.to_vec();
+                let observation = NlhePlayerObservation::new(0, hand, public).unwrap();
+                let private_bucket = abstraction.private_hand_bucket(&observation);
+                let public_bucket = abstraction.public_state_bucket(&observation);
+                let preimages = abstraction.private_hand_board_preimages_for_bucket(
+                    private_bucket, public_bucket, Street::Flop,
+                ).unwrap();
+
+                let actual: HashSet<(u32, u32)> = preimages.iter()
+                    .map(|(preimage_hand, preimage_board)| {
+                        assert_eq!(
+                            canonical_private_hand_bucket_for_board(*preimage_hand, preimage_board),
+                            Some(private_bucket),
+                        );
+                        assert_eq!(
+                            canonical_public_board_suit_bucket(preimage_board),
+                            Some(public_bucket),
+                        );
+                        (
+                            exact_private_hand_bucket(*preimage_hand).unwrap(),
+                            exact_public_board_bucket(preimage_board).unwrap(),
+                        )
+                    })
+                    .collect();
+
+                let mut expected = HashSet::new();
+                for permutation in all_suit_permutations() {
+                    let mut mapped_hand = [
+                        remap_card_suit(hand[0], permutation).unwrap(),
+                        remap_card_suit(hand[1], permutation).unwrap(),
+                    ];
+                    mapped_hand.sort_unstable_by_key(|value| value.id());
+                    let mut mapped_board: Vec<Card> = board.iter()
+                        .map(|value| remap_card_suit(*value, permutation).unwrap())
+                        .collect();
+                    mapped_board[..3].sort_unstable_by_key(|value| value.id());
+                    expected.insert((
+                        exact_private_hand_bucket(mapped_hand).unwrap(),
+                        exact_public_board_bucket(&mapped_board).unwrap(),
+                    ));
+                }
+
+                assert_eq!(actual, expected,
+                    "joint preimages must equal the full suit orbit for hand {hand:?}");
+                checked_hands += 1;
+            }
+        }
+
+        assert_eq!(checked_hands, 1_176);
+    }
+
+
+    /// Reject rank-gap-only board abstraction: identical local rank spacing
+    /// can still change the absolute made-hand strength and showdown ordering.
+    #[test]
+    fn rank_gap_similarity_does_not_imply_strategic_equivalence() {
+        let lower = [
+            card(Rank::Two, Suit::Clubs),
+            card(Rank::Three, Suit::Diamonds),
+            card(Rank::Four, Suit::Hearts),
+            card(Rank::Five, Suit::Spades),
+            card(Rank::Six, Suit::Clubs),
+        ];
+        let higher = [
+            card(Rank::Three, Suit::Clubs),
+            card(Rank::Four, Suit::Diamonds),
+            card(Rank::Five, Suit::Hearts),
+            card(Rank::Six, Suit::Spades),
+            card(Rank::Seven, Suit::Clubs),
+        ];
+
+        let lower_value = crate::evaluator::evaluate(&lower).unwrap();
+        let higher_value = crate::evaluator::evaluate(&higher).unwrap();
+        assert_eq!(lower_value.category, crate::evaluator::HandCategory::Straight);
+        assert_eq!(higher_value.category, crate::evaluator::HandCategory::Straight);
+        assert_eq!(lower_value.kickers[0], 6);
+        assert_eq!(higher_value.kickers[0], 7);
+        assert_ne!(lower_value, higher_value,
+            "a normalized rank-gap signature must not merge distinct absolute straight strengths");
+    }
+
+
+    /// Exact Burnside census of public-board suit-isomorphism orbits.
+    ///
+    /// Flops are unordered; turn and river are ordered after the flop. The
+    /// calculation enumerates only the 22,100 possible flops for each of the
+    /// 24 suit permutations, then counts compatible ordered turn/river cards
+    /// analytically. It therefore obtains exact orbit counts for all streets
+    /// without enumerating the 51,979,200 river boards individually.
+    #[test]
+    fn heads_up_public_board_suit_orbit_census_is_exact_by_street() {
+        use std::collections::HashSet;
+
+        const SUIT_PERMUTATIONS: u64 = 24;
+        const RAW_FLOPS: u64 = 22_100;
+        const RAW_TURNS: u64 = RAW_FLOPS * 49;
+        const RAW_RIVERS: u64 = RAW_TURNS * 48;
+
+        let mut fixed_flop_sum = 0_u64;
+        let mut fixed_turn_sum = 0_u64;
+        let mut fixed_river_sum = 0_u64;
+        let mut exact_flop_keys = HashSet::new();
+        let mut canonical_flop_keys = HashSet::new();
+
+        for permutation in all_suit_permutations() {
+            let fixed_suits = (0..4)
+                .filter(|suit| permutation[*suit] == *suit as u32)
+                .count() as u64;
+            let fixed_cards = fixed_suits * 13;
+
+            for first in 0..52_u32 {
+                for second in (first + 1)..52_u32 {
+                    for third in (second + 1)..52_u32 {
+                        let ids = [first, second, third];
+                        let mapped = ids.map(|id| {
+                            (id / 4) * 4 + permutation[(id % 4) as usize]
+                        });
+                        let mut sorted_mapped = mapped;
+                        sorted_mapped.sort_unstable();
+                        if sorted_mapped != ids {
+                            continue;
+                        }
+
+                        fixed_flop_sum += 1;
+                        let fixed_on_flop = ids.iter()
+                            .filter(|id| permutation[(*id % 4) as usize] == (*id % 4))
+                            .count() as u64;
+                        let available_fixed = fixed_cards - fixed_on_flop;
+                        fixed_turn_sum += available_fixed;
+                        fixed_river_sum += available_fixed
+                            * available_fixed.saturating_sub(1);
+
+                        if permutation == [0, 1, 2, 3] {
+                            let board = [
+                                exact_card_from_id(first).unwrap(),
+                                exact_card_from_id(second).unwrap(),
+                                exact_card_from_id(third).unwrap(),
+                            ];
+                            exact_flop_keys.insert(exact_public_board_bucket(&board).unwrap());
+                            canonical_flop_keys.insert(
+                                canonical_public_board_suit_bucket(&board).unwrap(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        assert_eq!(exact_flop_keys.len() as u64, RAW_FLOPS);
+        let flop_orbits = fixed_flop_sum / SUIT_PERMUTATIONS;
+        let turn_orbits = fixed_turn_sum / SUIT_PERMUTATIONS;
+        let river_orbits = fixed_river_sum / SUIT_PERMUTATIONS;
+
+        assert_eq!(fixed_flop_sum % SUIT_PERMUTATIONS, 0);
+        assert_eq!(fixed_turn_sum % SUIT_PERMUTATIONS, 0);
+        assert_eq!(fixed_river_sum % SUIT_PERMUTATIONS, 0);
+        assert_eq!(canonical_flop_keys.len() as u64, flop_orbits);
+        assert_eq!(flop_orbits, 1_755);
+        assert_eq!(turn_orbits, 63_193);
+        assert_eq!(river_orbits, 2_554_656);
+        assert!(flop_orbits < RAW_FLOPS);
+        assert!(turn_orbits < RAW_TURNS);
+        assert!(river_orbits < RAW_RIVERS);
+
+        println!(
+            "Exact HU public-board suit-orbit census: flop raw={RAW_FLOPS}, orbits={flop_orbits}; turn raw={RAW_TURNS}, orbits={turn_orbits}; river raw={RAW_RIVERS}, orbits={river_orbits}"
+        );
+    }
+
 }
