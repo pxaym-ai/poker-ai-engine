@@ -4320,7 +4320,7 @@ mod tests {
         let regret_after = solver.store().regret_sum_snapshot();
 
         // Only compare average strategies whose strategy sums actually changed
-        // during iterations 41..50; untouched historical keys are not evidence
+        // during iterations 241..250; untouched historical keys are not evidence
         // of convergence.
         let mut updated_before = HashMap::new();
         let mut updated_after = HashMap::new();
@@ -4442,19 +4442,22 @@ mod tests {
                                     let sample = action_rng.next_f64();
                                     let mut cumulative = 0.0_f64;
                                     let mut selected = None;
+                                    let mut last_positive = None;
                                     for entry in policy {
                                         let index = view.actions().iter()
                                             .position(|action| *action == entry.action)
                                             .expect("average policy action must be legal");
+                                        if entry.probability > 0.0 {
+                                            last_positive = Some(index);
+                                        }
                                         cumulative += entry.probability;
                                         if sample < cumulative {
                                             selected = Some(index);
                                             break;
                                         }
                                     }
-                                    selected.unwrap_or_else(|| {
-                                        view.actions().len() - 1
-                                    })
+                                    selected.or(last_positive)
+                                        .expect("normalized policy must contain a positive action")
                                 }
                                 None => {
                                     missing[street_index] += 1;
