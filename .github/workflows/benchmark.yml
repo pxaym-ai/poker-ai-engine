@@ -27,5 +27,5 @@ jobs:
       - name: Benchmark standard 100BB heads-up MCCFR iteration
         run: cargo test --release benchmark_heads_up_100bb_mccfr_iteration -- --ignored --nocapture
 
-      - name: Benchmark 100BB heads-up average-strategy stability
-        run: cargo test --release benchmark_heads_up_100bb_average_strategy_stability -- --ignored --nocapture
+      - name: Benchmark 100BB heads-up strategy revisit rate
+        run: cargo test --release benchmark_heads_up_100bb_strategy_revisit_rate -- --ignored --nocapture
