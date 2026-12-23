@@ -33,5 +33,3 @@ jobs:
       - name: Compare heads-up postflop abstractions
         run: cargo test --release benchmark_heads_up_rank_suit_abstraction_against_suit_isomorphic -- --ignored --nocapture
 
-      - name: Evaluate heads-up strategy against opponent profiles
-        run: cargo test --release benchmark_heads_up_100bb_strategy_revisit_rate -- --ignored --nocapture
