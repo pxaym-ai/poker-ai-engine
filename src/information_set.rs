@@ -35,6 +35,7 @@ pub struct BettingHistoryEventKey {
 /// Solver-scoped interner. History storage is released with its owner.
 pub struct BettingHistoryInterner {
     ids: HashMap<Vec<BettingHistoryEventKey>, u64>,
+    histories: HashMap<u64, Vec<BettingHistoryEventKey>>,
     namespace: u32,
     next_id: u32,
 }
@@ -45,7 +46,7 @@ impl Default for BettingHistoryInterner {
     fn default() -> Self {
         let namespace = NEXT_BETTING_HISTORY_NAMESPACE.fetch_add(1, Ordering::Relaxed);
         assert!(namespace != 0, "betting history namespace space exhausted");
-        Self { ids: HashMap::new(), namespace, next_id: 1 }
+        Self { ids: HashMap::new(), histories: HashMap::new(), namespace, next_id: 1 }
     }
 }
 
@@ -58,8 +59,14 @@ impl BettingHistoryInterner {
         self.next_id = self.next_id.checked_add(1)
             .expect("betting history interner exhausted its local identity space");
         let id = ((self.namespace as u64) << 32) | local_id as u64;
-        self.ids.insert(history, id);
+        self.ids.insert(history.clone(), id);
+        self.histories.insert(id, history);
         id
+    }
+
+    /// Resolve a collision-free history ID back to its complete ordered events.
+    pub fn resolve(&self, id: u64) -> Option<&[BettingHistoryEventKey]> {
+        self.histories.get(&id).map(Vec::as_slice)
     }
 
     pub fn len(&self) -> usize { self.ids.len() }
