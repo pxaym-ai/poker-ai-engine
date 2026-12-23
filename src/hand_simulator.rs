@@ -174,7 +174,7 @@ impl HandSimulator {
 
     fn finish(&mut self, reason: HandEndReason, settlement: ShowdownResult) {
         let final_stacks_bb = self.players.iter().zip(settlement.utilities.iter())
-            .map(|(player, utility)| player.stack_bb + utility)
+            .map(|(player, utility)| player.stack_bb + utility + player.total_committed_bb)
             .collect();
         self.completed = Some(CompletedHand {
             reason, settlement, final_stacks_bb, board: self.deal.board.to_vec(),
