@@ -4302,14 +4302,14 @@ mod tests {
         let mut accumulated = 0_u64;
         let mut skipped = 0_u64;
         let mut visited = 0_u64;
-        for iteration in 1..=100 {
+        for iteration in 1..=250 {
             let stats = solver.step().unwrap();
             accumulated += stats.average_strategy_accumulated_information_sets;
             skipped += stats.average_strategy_skipped_information_sets;
             visited += stats.visited_states;
             assert!(stats.average_strategy_accumulated_information_sets > 0);
             assert_eq!(stats.average_strategy_skipped_information_sets, 0);
-            if iteration == 90 {
+            if iteration == 240 {
                 before = solver.store().accumulated_average_strategy_snapshot().unwrap();
                 strategy_sum_before = solver.store().strategy_sum_snapshot();
                 regret_before = solver.store().regret_sum_snapshot();
@@ -4361,7 +4361,7 @@ mod tests {
         assert!(max_regret_abs.is_finite() && max_regret_abs > 0.0);
         assert!(max_regret_delta.is_finite());
         println!(
-            "HU 100BB 169-class 100-iteration suit-isomorphic strategy revisit diagnostic: {:.3} s, visited={}, accumulated_updates={}, skipped={}, final_information_sets={}, updated_common_90_to_100={}, new_sets={}, repeated_update_estimate={}, updates_per_information_set={:.6}, max_strategy_delta={:.12e}, mean_strategy_delta={:.12e}, max_regret_abs={:.12e}, max_regret_delta={:.12e}",
+            "HU 100BB 169-class 250-iteration suit-isomorphic strategy revisit diagnostic: {:.3} s, visited={}, accumulated_updates={}, skipped={}, final_information_sets={}, updated_common_240_to_250={}, new_sets={}, repeated_update_estimate={}, updates_per_information_set={:.6}, max_strategy_delta={:.12e}, mean_strategy_delta={:.12e}, max_regret_abs={:.12e}, max_regret_delta={:.12e}",
             started.elapsed().as_secs_f64(),
             visited,
             accumulated,
@@ -4408,13 +4408,13 @@ mod tests {
             >,
             seed: u64,
             trained_player: Option<usize>,
-        ) -> ([f64; 2], u64, u64) {
+        ) -> ([f64; 2], [u64; 4], [u64; 4]) {
             let game = solver.game();
             let mut state = solver.root_state().clone();
             let mut chance_rng = EvalRng::seeded(seed ^ 0xA11C_E5EED);
             let mut action_rng = EvalRng::seeded(seed ^ 0x5EED_1234);
-            let mut covered = 0_u64;
-            let mut missing = 0_u64;
+            let mut covered = [0_u64; 4];
+            let mut missing = [0_u64; 4];
             loop {
                 match game.node(&state).unwrap() {
                     LazyMccfrNode::Terminal { utilities } => {
@@ -4429,9 +4429,16 @@ mod tests {
                         let view = game.decision_view(&state).unwrap();
                         assert_eq!(view.player, player);
                         let action_index = if trained_player == Some(player) {
+                            let street_index = match state.deal.board().len() {
+                                0 => 0,
+                                3 => 1,
+                                4 => 2,
+                                5 => 3,
+                                other => panic!("invalid evaluation board length {other}"),
+                            };
                             match solver.average_policy_for_state(&state).unwrap() {
                                 Some(policy) => {
-                                    covered += 1;
+                                    covered[street_index] += 1;
                                     let sample = action_rng.next_f64();
                                     let mut cumulative = 0.0_f64;
                                     let mut selected = None;
@@ -4450,7 +4457,7 @@ mod tests {
                                     })
                                 }
                                 None => {
-                                    missing += 1;
+                                    missing[street_index] += 1;
                                     (action_rng.next_f64() * view.action_count() as f64)
                                         as usize % view.action_count()
                                 }
@@ -4469,8 +4476,8 @@ mod tests {
         let mut trained_values: [Vec<f64>; 2] = std::array::from_fn(|_| Vec::with_capacity(EVALUATION_HANDS as usize));
         let mut baseline_values: [Vec<f64>; 2] = std::array::from_fn(|_| Vec::with_capacity(EVALUATION_HANDS as usize));
         let mut paired_differences: [Vec<f64>; 2] = std::array::from_fn(|_| Vec::with_capacity(EVALUATION_HANDS as usize));
-        let mut policy_covered = [0_u64; 2];
-        let mut policy_missing = [0_u64; 2];
+        let mut policy_covered = [[0_u64; 4]; 2];
+        let mut policy_missing = [[0_u64; 4]; 2];
         for seed in 1..=EVALUATION_HANDS {
             for trained_player in 0..2 {
                 let (trained_utilities, covered, missing) =
@@ -4482,8 +4489,10 @@ mod tests {
                 paired_differences[trained_player].push(
                     trained_utilities[trained_player] - baseline_utilities[trained_player],
                 );
-                policy_covered[trained_player] += covered;
-                policy_missing[trained_player] += missing;
+                for street in 0..4 {
+                    policy_covered[trained_player][street] += covered[street];
+                    policy_missing[trained_player][street] += missing[street];
+                }
             }
         }
         fn mean_and_ci(values: &[f64]) -> (f64, f64) {
@@ -4497,23 +4506,34 @@ mod tests {
             let (trained_mean, trained_ci) = mean_and_ci(&trained_values[player]);
             let (baseline_mean, baseline_ci) = mean_and_ci(&baseline_values[player]);
             let (difference_mean, difference_ci) = mean_and_ci(&paired_differences[player]);
-            let policy_queries = policy_covered[player] + policy_missing[player];
+            let policy_covered_total = policy_covered[player].iter().sum::<u64>();
+            let policy_missing_total = policy_missing[player].iter().sum::<u64>();
+            let policy_queries = policy_covered_total + policy_missing_total;
             let coverage = if policy_queries == 0 {
                 0.0
             } else {
-                policy_covered[player] as f64 / policy_queries as f64
+                policy_covered_total as f64 / policy_queries as f64
             };
-            assert!(policy_covered[player] > 0);
+            let street_coverage: Vec<String> = (0..4).map(|street| {
+                let queries = policy_covered[player][street] + policy_missing[player][street];
+                let percent = if queries == 0 { 0.0 } else {
+                    policy_covered[player][street] as f64 / queries as f64 * 100.0
+                };
+                format!("{}/{} ({:.1}%)", policy_covered[player][street], queries, percent)
+            }).collect();
+            assert!(policy_covered_total > 0);
             assert!(baseline_ci > 0.0,
                 "random baseline for player {player} must exercise more than one outcome");
             println!(
-                "HU 100BB empirical EV vs uniform random, player {} ({} paired hands): trained={:.4} BB +/- {:.4}, random={:.4} BB +/- {:.4}, paired_delta={:.4} BB +/- {:.4}, trained_policy_coverage={:.2}% ({}/{} decisions)",
+                "HU 100BB empirical EV vs uniform random, player {} ({} paired hands): trained={:.4} BB +/- {:.4}, random={:.4} BB +/- {:.4}, paired_delta={:.4} BB +/- {:.4}, trained_policy_coverage={:.2}% ({}/{} decisions), coverage_by_street=[preflop {}, flop {}, turn {}, river {}]",
                 player,
                 EVALUATION_HANDS,
                 trained_mean, trained_ci,
                 baseline_mean, baseline_ci,
                 difference_mean, difference_ci,
-                coverage * 100.0, policy_covered[player], policy_queries,
+                coverage * 100.0, policy_covered_total, policy_queries,
+                street_coverage[0], street_coverage[1],
+                street_coverage[2], street_coverage[3],
             );
         }
     }
