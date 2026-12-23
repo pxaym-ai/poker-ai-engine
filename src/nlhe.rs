@@ -12,6 +12,9 @@ pub struct NlheConfig {
     /// Fraction of an eligible pot collected once the flop has been dealt; 0.0 disables rake.
     pub rake_fraction: f64,
     pub rake_cap_bb: Option<f64>,
+    /// Smallest transferable chip amount, expressed in big blinds.
+    /// Used for rake rounding and odd-chip allocation at settlement.
+    pub chip_unit_bb: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +24,7 @@ pub enum NlheConfigError {
     InvalidStack,
     InvalidAnte,
     InvalidRake,
+    InvalidChipUnit,
 }
 
 impl NlheConfig {
@@ -33,6 +37,7 @@ impl NlheConfig {
             starting_stack_bb: 100.0,
             rake_fraction: 0.03,
             rake_cap_bb: None,
+            chip_unit_bb: 0.01,
         }
     }
 
@@ -52,6 +57,9 @@ impl NlheConfig {
         }
         if !self.ante_bb.is_finite() || self.ante_bb < 0.0 {
             return Err(NlheConfigError::InvalidAnte);
+        }
+        if !self.chip_unit_bb.is_finite() || self.chip_unit_bb <= 0.0 {
+            return Err(NlheConfigError::InvalidChipUnit);
         }
         if !self.rake_fraction.is_finite() || !(0.0..=1.0).contains(&self.rake_fraction)
             || self.rake_cap_bb.is_some_and(|cap| !cap.is_finite() || cap < 0.0)
@@ -562,6 +570,18 @@ mod tests {
     use super::*;
     use crate::card::{Rank, Suit};
 
+
+    #[test]
+    fn config_requires_a_finite_positive_chip_unit() {
+        let mut config = NlheConfig::six_max_default();
+        assert_eq!(config.validate(), Ok(()));
+        config.chip_unit_bb = 0.0;
+        assert_eq!(config.validate(), Err(NlheConfigError::InvalidChipUnit));
+        config.chip_unit_bb = f64::NAN;
+        assert_eq!(config.validate(), Err(NlheConfigError::InvalidChipUnit));
+        config.chip_unit_bb = f64::INFINITY;
+        assert_eq!(config.validate(), Err(NlheConfigError::InvalidChipUnit));
+    }
 
     #[test]
     fn lazy_deck_excludes_known_cards_and_draws_without_replacement() {
