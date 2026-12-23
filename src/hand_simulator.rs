@@ -469,7 +469,10 @@ mod tests {
         let result = hand.result().unwrap();
         assert_eq!(result.reason, HandEndReason::Showdown);
         assert_eq!(result.board.len(), 5);
-        assert!((result.settlement.total_pot_bb - initial_total).abs() < 1e-9);
+        // The BB's unmatched 0.5 BB excess is returned; only 1 BB is
+        // contestable, while the returned chip remains in final stacks.
+        assert!((result.settlement.total_pot_bb - 1.0).abs() < 1e-9);
+        assert!((result.settlement.uncalled_refunds_bb[1] - 0.5).abs() < 1e-9);
         assert!((result.final_stacks_bb.iter().sum::<f64>() - initial_total).abs() < 1e-9);
     }
 
