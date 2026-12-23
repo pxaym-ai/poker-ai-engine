@@ -185,19 +185,20 @@ pub fn settle_showdown_with_rules(
     let total_rake_units = cap_units.map_or(proportional_units, |cap| proportional_units.min(cap));
 
     let mut rake_by_pot = vec![0_u64; pots.len()];
-    let mut remainders = Vec::with_capacity(pots.len());
+    let mut remainders: Vec<(usize, u128)> = Vec::with_capacity(pots.len());
     let mut allocated = 0_u64;
-    if total_pot_bb > 0.0 && total_rake_units > 0 {
+    if total_pot_units > 0 && total_rake_units > 0 {
         for (index, units) in pot_units.iter().enumerate() {
-            let exact = total_rake_units as f64 * *units as f64
-                / pot_units.iter().map(|value| *value as f64).sum::<f64>();
-            let base = (exact.floor() as u64).min(*units);
+            let numerator = total_rake_units as u128 * *units as u128;
+            let denominator = total_pot_units as u128;
+            let base = (numerator / denominator) as u64;
+            let remainder = numerator % denominator;
             rake_by_pot[index] = base;
-            allocated += base;
-            remainders.push((index, exact - base as f64));
+            allocated = allocated.checked_add(base).ok_or(ShowdownError::InvalidRake)?;
+            remainders.push((index, remainder));
         }
-        remainders.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        let mut left = total_rake_units.saturating_sub(allocated);
+        remainders.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let mut left = total_rake_units.checked_sub(allocated).ok_or(ShowdownError::InvalidRake)?;
         for (index, _) in remainders {
             if left == 0 { break; }
             if rake_by_pot[index] < pot_units[index] {
