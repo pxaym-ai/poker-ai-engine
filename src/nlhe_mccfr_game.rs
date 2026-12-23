@@ -1782,9 +1782,9 @@ mod tests {
             crate::nlhe_mccfr::ExactHeadsUpAbstraction::new(ExactHeadsUpBuckets),
         ).unwrap();
 
-        let actual_hand = [all_cards[1], all_cards[3]];
+        let actual_hand = [all_cards[0], all_cards[2]];
         let mut suit_state = suit_root.clone();
-        for card in [all_cards[0], actual_hand[0], all_cards[2], actual_hand[1]] {
+        for card in [actual_hand[0], all_cards[1], actual_hand[1], all_cards[3]] {
             suit_state = suit_game.draw_specific_card(&suit_state, card).unwrap();
         }
         let sb_call = suit_game.decision_view(&suit_state).unwrap()
@@ -1794,11 +1794,11 @@ mod tests {
             .actions().iter().position(|action| *action == PlayerAction::Check).unwrap();
         suit_state = suit_game.apply_action(&suit_state, bb_check).unwrap();
         suit_state = suit_game.deal_next_target_street(&suit_state, &target_board).unwrap();
-        let sb_check = suit_game.decision_view(&suit_state).unwrap()
+        let bb_flop_check = suit_game.decision_view(&suit_state).unwrap()
             .actions().iter().position(|action| *action == PlayerAction::Check).unwrap();
-        suit_state = suit_game.apply_action(&suit_state, sb_check).unwrap();
+        suit_state = suit_game.apply_action(&suit_state, bb_flop_check).unwrap();
         let suit_target = suit_game.decision_view(&suit_state).unwrap();
-        assert_eq!(suit_target.player, 1);
+        assert_eq!(suit_target.player, 0);
 
         let abstraction =
             crate::nlhe_mccfr::HeadsUpSuitIsomorphicAbstraction::new(ExactHeadsUpBuckets);
@@ -1816,7 +1816,7 @@ mod tests {
         assert!(!valid_preimages.is_empty());
 
         let suit_probability = suit_game.average_strategy_inclusion_probability_with_store(
-            &suit_root, suit_target.information_set, 1, &InformationSetStore::new(),
+            &suit_root, suit_target.information_set, 0, &InformationSetStore::new(),
         ).unwrap().unwrap();
 
         let mut exact_probability_sum = 0.0_f64;
@@ -1827,8 +1827,8 @@ mod tests {
             assert_eq!(opponent_cards.len(), 2);
             let mut exact_state = exact_root.clone();
             for card in [
-                opponent_cards[0], target_hand[0],
-                opponent_cards[1], target_hand[1],
+                target_hand[0], opponent_cards[0],
+                target_hand[1], opponent_cards[1],
             ] {
                 exact_state = exact_game.draw_specific_card(&exact_state, card).unwrap();
             }
@@ -1843,10 +1843,10 @@ mod tests {
                 .actions().iter().position(|action| *action == PlayerAction::Check).unwrap();
             exact_state = exact_game.apply_action(&exact_state, check).unwrap();
             let exact_target = exact_game.decision_view(&exact_state).unwrap();
-            assert_eq!(exact_target.player, 1);
+            assert_eq!(exact_target.player, 0);
             exact_probability_sum += exact_game
                 .average_strategy_inclusion_probability_with_store(
-                    &exact_root, exact_target.information_set, 1,
+                    &exact_root, exact_target.information_set, 0,
                     &InformationSetStore::new(),
                 ).unwrap().unwrap();
         }
