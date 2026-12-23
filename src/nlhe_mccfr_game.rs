@@ -1049,7 +1049,7 @@ mod tests {
             NlheConfig { player_count: 2, ..NlheConfig::six_max_default() },
             0,
             &known_cards,
-            crate::nlhe_mccfr::ExactPrivateHandAbstraction::new(ExactHeadsUpBuckets),
+            crate::nlhe_mccfr::ExactPrivateHandAbstraction::new(AllHandsSameBucket),
         ).unwrap();
         let mut optimized_dealt = optimized_root.clone();
         for draw in [0.0, 0.0, 0.0, 0.0] {
