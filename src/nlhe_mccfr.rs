@@ -5,7 +5,7 @@
 //! deal state to strategy code.
 
 use crate::betting_round::{BettingRoundError, BettingRoundState, PlayerAction};
-use crate::card::Card;
+use crate::card::{Card, Rank, Suit};
 use crate::information_set::{intern_betting_history, BettingHistoryEventKey, BettingHistoryInterner, InformationSetError, InformationSetKey, InformationSetStore};
 use crate::nlhe::{PublicGameState, PublicStateError};
 use crate::street::Street;
@@ -222,6 +222,38 @@ impl NlhePlayerObservation {
 ///
 /// Card IDs must be in 0..52. The result is invariant to card order and unique
 /// for all 52-choose-2 combinations.
+/// Invert an exact Hold'em combo index produced by
+/// `exact_private_hand_bucket`. The returned cards are ordered by card ID.
+pub fn exact_private_hand_from_bucket(bucket: u32) -> Option<[Card; 2]> {
+    if bucket >= 1326 {
+        return None;
+    }
+    let mut remaining = bucket;
+    for low in 0_u32..51 {
+        let combinations_with_low = 51 - low;
+        if remaining < combinations_with_low {
+            let high = low + 1 + remaining;
+            let card_from_id = |id: u32| {
+                let rank = match id / 4 {
+                    0 => Rank::Two, 1 => Rank::Three, 2 => Rank::Four,
+                    3 => Rank::Five, 4 => Rank::Six, 5 => Rank::Seven,
+                    6 => Rank::Eight, 7 => Rank::Nine, 8 => Rank::Ten,
+                    9 => Rank::Jack, 10 => Rank::Queen, 11 => Rank::King,
+                    _ => Rank::Ace,
+                };
+                let suit = match id % 4 {
+                    0 => Suit::Clubs, 1 => Suit::Diamonds,
+                    2 => Suit::Hearts, _ => Suit::Spades,
+                };
+                Card::new(rank, suit)
+            };
+            return Some([card_from_id(low), card_from_id(high)]);
+        }
+        remaining -= combinations_with_low;
+    }
+    None
+}
+
 pub fn exact_private_hand_bucket(hole_cards: [Card; 2]) -> Option<u32> {
     let first = hole_cards[0].id() as u32;
     let second = hole_cards[1].id() as u32;
@@ -248,6 +280,12 @@ pub fn exact_private_hand_bucket(hole_cards: [Card; 2]) -> Option<u32> {
 /// is guaranteed to mean the same information set for every reachable state.
 pub trait NlheInformationSetAbstraction {
     fn private_hand_bucket(&self, observation: &NlhePlayerObservation) -> u32;
+
+    /// True only for reversible 0..1325 exact unordered-combo indices.
+    /// This permits an exact, bounded preflop inclusion calculation.
+    fn private_hand_bucket_is_exact_combo_index(&self) -> bool {
+        false
+    }
     fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32;
     fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64;
 
@@ -318,6 +356,10 @@ impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
         observation.exact_private_hand_bucket()
     }
 
+    fn private_hand_bucket_is_exact_combo_index(&self) -> bool {
+        true
+    }
+
     fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
         self.inner.public_state_bucket(observation)
     }
@@ -327,7 +369,9 @@ impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
     }
 
     fn preflop_first_actor_information_set_is_root_only(&self) -> bool {
-        self.inner.preflop_first_actor_information_set_is_root_only()
+        // Complete solver-scoped history identity prevents later preflop
+        // decisions from aliasing the empty-history root information set.
+        true
     }
 
     fn preflop_private_hand_bucket_is_order_invariant(&self) -> bool {
@@ -335,7 +379,9 @@ impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
     }
 
     fn preflop_heads_up_second_actor_information_set_is_unique(&self) -> bool {
-        self.inner.preflop_heads_up_second_actor_information_set_is_unique()
+        // Exact private cards plus complete ordered history make the response
+        // after the first opponent action unique within a preflop traversal.
+        true
     }
 
     fn postflop_heads_up_second_actor_information_set_is_unique(&self) -> bool {
@@ -541,6 +587,30 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn exact_private_hand_bucket_round_trips_all_1326_combinations() {
+        let ranks = [
+            Rank::Two, Rank::Three, Rank::Four, Rank::Five, Rank::Six,
+            Rank::Seven, Rank::Eight, Rank::Nine, Rank::Ten, Rank::Jack,
+            Rank::Queen, Rank::King, Rank::Ace,
+        ];
+        let suits = [Suit::Clubs, Suit::Diamonds, Suit::Hearts, Suit::Spades];
+        let cards: Vec<Card> = ranks.into_iter()
+            .flat_map(|rank| suits.into_iter().map(move |suit| Card::new(rank, suit)))
+            .collect();
+        let mut seen = 0;
+        for first in 0..cards.len() {
+            for second in (first + 1)..cards.len() {
+                let hand = [cards[first], cards[second]];
+                let bucket = exact_private_hand_bucket(hand).unwrap();
+                assert_eq!(exact_private_hand_from_bucket(bucket), Some(hand));
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 1326);
+        assert_eq!(exact_private_hand_from_bucket(1326), None);
+    }
+
     fn exact_private_hand_bucket_is_order_invariant_and_distinguishes_all_combos() {
         let first = [card(Rank::Ace, Suit::Spades), card(Rank::King, Suit::Spades)];
         let reversed = [first[1], first[0]];
