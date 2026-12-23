@@ -648,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_private_hand_abstraction_preserves_inner_inclusion_guarantees() {
+    fn exact_private_hand_abstraction_enables_safe_preflop_second_actor_inclusion() {
         struct ConservativeBuckets;
         impl NlheInformationSetAbstraction for ConservativeBuckets {
             fn private_hand_bucket(&self, _observation: &NlhePlayerObservation) -> u32 { 0 }
@@ -660,7 +660,7 @@ mod tests {
         assert!(abstraction.private_hand_bucket_is_exact_combo_index());
         assert!(abstraction.preflop_private_hand_bucket_is_order_invariant());
         assert!(!abstraction.preflop_first_actor_information_set_is_root_only());
-        assert!(!abstraction.preflop_heads_up_second_actor_information_set_is_unique());
+        assert!(abstraction.preflop_heads_up_second_actor_information_set_is_unique());
     }
 
     #[test]
