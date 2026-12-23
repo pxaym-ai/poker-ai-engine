@@ -2824,7 +2824,7 @@ mod tests {
     fn heads_up_solver_facade_rejects_multiway_configuration() {
         let error = NlheHeadsUpSolver::new(
             NlheConfig::six_max_default(), 0, &[], AllHandsSameBucket, 7,
-        ).unwrap_err();
+        ).err().unwrap();
         assert_eq!(
             error,
             NlheHeadsUpSolverError::Initialization(NlheMccfrInitError::HeadsUpOnly),
