@@ -47,7 +47,10 @@ pub fn initialize_hand(
     config: NlheConfig,
     button: usize,
 ) -> Result<InitializedHand, HandSetupError> {
-    initialize_hand_with_stacks(config, button, &vec![config.starting_stack_bb; config.player_count])
+    // Validate table size before allocating a per-seat stack vector.
+    config.validate().map_err(HandSetupError::InvalidConfig)?;
+    let stacks = vec![config.starting_stack_bb; config.player_count];
+    initialize_hand_with_stacks(config, button, &stacks)
 }
 
 /// Initialize a hand with an individual starting stack for each seat.
@@ -207,6 +210,16 @@ mod tests {
         assert_eq!(
             initialize_hand_with_stacks(config, 0, &stacks),
             Err(HandSetupError::InvalidStack)
+        );
+    }
+
+    #[test]
+    fn rejects_unbounded_player_count_before_allocating_stacks() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = usize::MAX;
+        assert_eq!(
+            initialize_hand(config, 0),
+            Err(HandSetupError::InvalidConfig(NlheConfigError::InvalidPlayerCount))
         );
     }
 
