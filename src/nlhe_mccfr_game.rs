@@ -3797,8 +3797,8 @@ mod tests {
         assert!(fold_utilities.iter().sum::<f64>().abs() < 1e-9);
     }
 
-    /// Diagnostic only: this uses exact private-card and exact public-board keys
-    /// to measure real 100BB HU traversal cost and average-policy coverage.
+    /// Diagnostic only: this uses 169-class private hands and exact public-board
+    /// keys to measure real 100BB HU traversal cost and average-policy coverage.
     /// It is not a strategy-quality benchmark or an exploitability measurement.
     #[test]
     #[ignore]
@@ -3813,7 +3813,9 @@ mod tests {
         config.rake_cap_bb = None;
 
         let mut solver = NlheHeadsUpSolver::new(
-            config, 0, &[], crate::nlhe_mccfr::ExactHeadsUpAbstraction::new(ExactHeadsUpBuckets), 0x100_BB,
+            config, 0, &[],
+            crate::nlhe_mccfr::HeadsUpHandClassAbstraction::new(ExactHeadsUpBuckets),
+            0x100_BB,
         ).unwrap();
         let started = Instant::now();
         let stats = solver.step().unwrap();
@@ -3880,7 +3882,7 @@ mod tests {
         config.rake_cap_bb = None;
         let mut solver = NlheHeadsUpSolver::new(
             config, 0, &[],
-            crate::nlhe_mccfr::ExactHeadsUpAbstraction::new(ExactHeadsUpBuckets),
+            crate::nlhe_mccfr::HeadsUpHandClassAbstraction::new(ExactHeadsUpBuckets),
             0x100_BB_50,
         ).unwrap();
 
