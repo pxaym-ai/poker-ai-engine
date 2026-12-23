@@ -75,7 +75,55 @@ pub fn hu_board_texture_signature(board: &[Card]) -> Option<HuBoardTextureSignat
     })
 }
 
-#[cfg(test)]
+
+/// Deliberately lossy candidate key for collision auditing only.
+///
+/// It preserves absolute rank structure, straight-window occupancy, the
+/// street-specific turn/river ranks, and the suit-count histogram. It omits
+/// which ranks belong to which suit, so equal keys are NOT proof of strategic
+/// equivalence and this type must never be used by the production solver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HuBoardCoarseTextureCandidate {
+    pub board_len: u8,
+    pub rank_counts: [u8; 13],
+    pub straight_window_occupancy: [u8; 10],
+    pub sorted_suit_counts: [u8; 4],
+    pub turn_rank: Option<u8>,
+    pub river_rank: Option<u8>,
+}
+
+/// Produce the intentionally coarse candidate from the lossless oracle.
+pub fn hu_board_coarse_texture_candidate(
+    signature: &HuBoardTextureSignature,
+) -> HuBoardCoarseTextureCandidate {
+    let mut suit_counts = signature.suits.map(|suit| suit.rank_mask.count_ones() as u8);
+    suit_counts.sort_unstable_by(|a, b| b.cmp(a));
+    let turn_rank = signature.suits.iter()
+        .find(|suit| suit.turn_rank_mask != 0)
+        .map(|suit| suit.turn_rank_mask.trailing_zeros() as u8 + 2);
+    let river_rank = signature.suits.iter()
+        .find(|suit| suit.river_rank_mask != 0)
+        .map(|suit| suit.river_rank_mask.trailing_zeros() as u8 + 2);
+    HuBoardCoarseTextureCandidate {
+        board_len: signature.board_len,
+        rank_counts: signature.rank_counts,
+        straight_window_occupancy: signature.straight_window_occupancy,
+        sorted_suit_counts: suit_counts,
+        turn_rank,
+        river_rank,
+    }
+}
+
+/// True when a coarse key collides but the lossless suit-canonical signatures
+/// prove that the concrete boards are not equivalent under global suit relabeling.
+pub fn is_lossy_texture_collision(
+    left: &HuBoardTextureSignature,
+    right: &HuBoardTextureSignature,
+) -> bool {
+    hu_board_coarse_texture_candidate(left) == hu_board_coarse_texture_candidate(right)
+        && left != right
+}
+\n#[cfg(test)]
 mod tests {
     use super::*;
     use crate::card::{Rank, Suit};

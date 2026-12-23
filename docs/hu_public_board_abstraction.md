@@ -36,6 +36,14 @@ The new signature records absolute rank multiplicities, all ten straight-window 
 
 This baseline intentionally makes no new rank merges. It is an oracle against which future lossy candidate keys can be audited. Any lossy candidate must next produce explicit collision families and pass hand/runout evaluator comparisons before it can be considered for solver use.
 
+## Stage C implementation: coarse-candidate collision probe
+
+A deliberately lossy diagnostic candidate now preserves absolute rank multiplicities, straight-window occupancy, sorted suit-count histogram, and turn/river rank order, but omits rank-to-suit assignment. It is not a solver abstraction.
+
+The audit API compares this candidate key with the lossless suit-canonical signature. A collision is reported whenever two boards share the coarse key but have different lossless signatures. A regression fixture demonstrates this exact failure mode: A♠ K♠ Q♦ and A♠ K♦ Q♠ share the same coarse rank/suit-count profile but differ in which ranks share a suit. Such a merge can change flush and straight-flush possibilities for private hands.
+
+The candidate deliberately retains absolute rank and runout order. Further work must enumerate collision families and compare legal private-hand evaluations/equity before any candidate can be considered. This is a negative test of a coarse key, not evidence that the candidate is safe.
+
 ## Proposed staged work
 
 ### Stage A — characterize the baseline
