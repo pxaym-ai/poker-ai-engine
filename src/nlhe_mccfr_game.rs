@@ -2884,6 +2884,38 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn heads_up_solver_trains_and_serves_an_accumulated_real_policy() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.starting_stack_bb = 1.2;
+        config.ante_bb = 0.6;
+        let mut solver = NlheHeadsUpSolver::new(
+            config.clone(), 0, &[], AllHandsSameBucket, 0x4855_71,
+        ).unwrap();
+        let stats = solver.step().unwrap();
+        assert_eq!(solver.iteration(), 1);
+        assert!(stats.average_strategy_accumulated_information_sets > 0);
+
+        let (game, mut state) =
+            NlheMccfrGame::new(config, 0, &[], AllHandsSameBucket).unwrap();
+        for draw in [0.0, 0.0, 0.0, 0.0] {
+            state = game.sample_chance(&state, draw).unwrap().0;
+        }
+        let observation = game.observation(&state).unwrap();
+        let policy = solver.average_policy_for_observation(
+            &observation, state.betting(),
+        ).unwrap().expect("the trained root information set has an average policy");
+        assert!(!policy.is_empty());
+        let probability_sum: f64 = policy.iter().map(|action| action.probability).sum();
+        assert!((probability_sum - 1.0).abs() < 1e-9);
+        let legal = solver.game().decision_view_for_observation(
+            &observation, state.betting(),
+        ).unwrap();
+        assert!(policy.iter().all(|entry| legal.actions().contains(&entry.action)));
+    }
+
     #[test]
     fn heads_up_solver_facade_rejects_multiway_configuration() {
         let error = NlheHeadsUpSolver::new(
