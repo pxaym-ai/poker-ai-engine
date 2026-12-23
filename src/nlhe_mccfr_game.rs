@@ -4233,6 +4233,129 @@ mod tests {
             max_regret_abs,
             max_regret_delta,
         );
+
+        // Empirical sanity check against a uniform-random opponent. This is
+        // deliberately not an exploitability claim: unseen information sets
+        // use a uniform fallback and are counted separately.
+        struct EvalRng(u64);
+        impl EvalRng {
+            fn next_u64(&mut self) -> u64 {
+                let mut x = self.0;
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                self.0 = x;
+                x
+            }
+            fn next_f64(&mut self) -> f64 {
+                (self.next_u64() >> 11) as f64 / ((1_u64 << 53) as f64)
+            }
+        }
+        fn play_evaluation_hand(
+            solver: &NlheHeadsUpSolver<
+                crate::nlhe_mccfr::HeadsUpHandClassAbstraction<ExactHeadsUpBuckets>
+            >,
+            seed: u64,
+            use_trained_policy: bool,
+        ) -> (f64, u64, u64) {
+            let game = solver.game();
+            let mut state = solver.root_state().clone();
+            let mut chance_rng = EvalRng(seed ^ 0xA11C_E5EED);
+            let mut action_rng = EvalRng(seed ^ 0x5EED_1234);
+            let mut covered = 0_u64;
+            let mut missing = 0_u64;
+            loop {
+                match game.node(&state).unwrap() {
+                    LazyMccfrNode::Terminal { utilities } => {
+                        assert_eq!(utilities.len(), 2);
+                        assert!(utilities.iter().all(|value| value.is_finite()));
+                        return (utilities[0], covered, missing);
+                    }
+                    LazyMccfrNode::Chance => {
+                        state = game.sample_chance(&state, chance_rng.next_f64()).unwrap().0;
+                    }
+                    LazyMccfrNode::Decision { player, .. } => {
+                        let view = game.decision_view(&state).unwrap();
+                        assert_eq!(view.player, player);
+                        let action_index = if use_trained_policy && player == 0 {
+                            match solver.average_policy_for_state(&state).unwrap() {
+                                Some(policy) => {
+                                    covered += 1;
+                                    let sample = action_rng.next_f64();
+                                    let mut cumulative = 0.0_f64;
+                                    let mut selected = None;
+                                    for entry in policy {
+                                        let index = view.actions().iter()
+                                            .position(|action| *action == entry.action)
+                                            .expect("average policy action must be legal");
+                                        cumulative += entry.probability;
+                                        if sample < cumulative {
+                                            selected = Some(index);
+                                            break;
+                                        }
+                                    }
+                                    selected.unwrap_or_else(|| {
+                                        view.actions().len() - 1
+                                    })
+                                }
+                                None => {
+                                    missing += 1;
+                                    (action_rng.next_f64() * view.action_count() as f64)
+                                        as usize % view.action_count()
+                                }
+                            }
+                        } else {
+                            (action_rng.next_f64() * view.action_count() as f64)
+                                as usize % view.action_count()
+                        };
+                        state = game.apply_action(&state, action_index).unwrap();
+                    }
+                }
+            }
+        }
+
+        const EVALUATION_HANDS: u64 = 500;
+        let mut trained_values = Vec::with_capacity(EVALUATION_HANDS as usize);
+        let mut baseline_values = Vec::with_capacity(EVALUATION_HANDS as usize);
+        let mut paired_differences = Vec::with_capacity(EVALUATION_HANDS as usize);
+        let mut policy_covered = 0_u64;
+        let mut policy_missing = 0_u64;
+        for seed in 1..=EVALUATION_HANDS {
+            let (trained_ev, covered, missing) =
+                play_evaluation_hand(&solver, seed, true);
+            let (baseline_ev, _, _) =
+                play_evaluation_hand(&solver, seed, false);
+            trained_values.push(trained_ev);
+            baseline_values.push(baseline_ev);
+            paired_differences.push(trained_ev - baseline_ev);
+            policy_covered += covered;
+            policy_missing += missing;
+        }
+        fn mean_and_ci(values: &[f64]) -> (f64, f64) {
+            let mean = values.iter().sum::<f64>() / values.len() as f64;
+            let variance = values.iter().map(|value| (value - mean).powi(2)).sum::<f64>()
+                / (values.len().saturating_sub(1).max(1)) as f64;
+            let half_width = 1.96 * (variance / values.len() as f64).sqrt();
+            (mean, half_width)
+        }
+        let (trained_mean, trained_ci) = mean_and_ci(&trained_values);
+        let (baseline_mean, baseline_ci) = mean_and_ci(&baseline_values);
+        let (difference_mean, difference_ci) = mean_and_ci(&paired_differences);
+        let policy_queries = policy_covered + policy_missing;
+        let coverage = if policy_queries == 0 {
+            0.0
+        } else {
+            policy_covered as f64 / policy_queries as f64
+        };
+        assert!(policy_covered > 0);
+        println!(
+            "HU 100BB empirical EV vs uniform random ({} paired hands): trained={:.4} BB +/- {:.4}, random={:.4} BB +/- {:.4}, paired_delta={:.4} BB +/- {:.4}, trained_policy_coverage={:.2}% ({}/{} decisions)",
+            EVALUATION_HANDS,
+            trained_mean, trained_ci,
+            baseline_mean, baseline_ci,
+            difference_mean, difference_ci,
+            coverage * 100.0, policy_covered, policy_queries,
+        );
     }
 
     #[test]
