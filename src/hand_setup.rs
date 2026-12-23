@@ -65,7 +65,12 @@ pub fn initialize_hand_with_stacks(
     if starting_stacks_bb.len() != count {
         return Err(HandSetupError::InvalidStackCount);
     }
-    if starting_stacks_bb.iter().any(|stack| !stack.is_finite() || *stack <= 0.0) {
+    if starting_stacks_bb.iter().any(|stack| {
+        if !stack.is_finite() || *stack <= 0.0 { return true; }
+        let units = *stack / config.chip_unit_bb;
+        !units.is_finite()
+            || (units - units.round()).abs() > 1e-7_f64.max(units.abs() * 1e-10)
+    }) {
         return Err(HandSetupError::InvalidStack);
     }
 
