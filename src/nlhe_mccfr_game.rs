@@ -162,6 +162,60 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
         ).map_err(|_| CfrTraversalError::InvalidGameState)
     }
 
+    fn draw_specific_card(
+        &self,
+        state: &NlheMccfrState,
+        card: Card,
+    ) -> Result<NlheMccfrState, CfrTraversalError> {
+        let available = state.deal.available_cards();
+        let position = available.iter().position(|candidate| *candidate == card)
+            .ok_or(CfrTraversalError::InvalidGameState)?;
+        let draw = (position as f64 + 0.5) / available.len() as f64;
+        self.sample_chance(state, draw).map(|(next, _)| next)
+    }
+
+    /// Advance exactly one community-card street using a representative
+    /// hidden burn card. Burn-card choices are integrated analytically in the
+    /// inclusion probability; they do not affect public observations.
+    fn deal_next_target_street(
+        &self,
+        state: &NlheMccfrState,
+        target_board: &[Card],
+    ) -> Result<NlheMccfrState, CfrTraversalError> {
+        if !state.betting.is_complete() {
+            return Err(CfrTraversalError::InvalidGameState);
+        }
+        let burn = state.deal.available_cards().into_iter()
+            .find(|card| !target_board.contains(card))
+            .ok_or(CfrTraversalError::InvalidGameState)?;
+        let mut next = self.draw_specific_card(state, burn)?;
+
+        match next.deal.phase() {
+            NlheDealPhase::Flop => {
+                if target_board.len() < 3 {
+                    return Err(CfrTraversalError::InvalidGameState);
+                }
+                for card in &target_board[..3] {
+                    next = self.draw_specific_card(&next, *card)?;
+                }
+            }
+            NlheDealPhase::Turn => {
+                if target_board.len() < 4 {
+                    return Err(CfrTraversalError::InvalidGameState);
+                }
+                next = self.draw_specific_card(&next, target_board[3])?;
+            }
+            NlheDealPhase::River => {
+                if target_board.len() < 5 {
+                    return Err(CfrTraversalError::InvalidGameState);
+                }
+                next = self.draw_specific_card(&next, target_board[4])?;
+            }
+            _ => return Err(CfrTraversalError::InvalidGameState),
+        }
+        Ok(next)
+    }
+
     fn showdown_terminal_utility(&self, state: &NlheMccfrState) -> Result<Vec<f64>, CfrTraversalError> {
         if !state.deal.is_complete() || state.deal.board().len() != 5
             || !state.betting.is_complete()
