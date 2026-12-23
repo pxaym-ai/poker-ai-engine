@@ -81,9 +81,10 @@ impl HandSimulator {
             completed: None,
         };
         if let Some(first) = initialized.positions.preflop_first_to_act {
-            simulator.round = Some(BettingRoundState::new(
+            simulator.round = Some(BettingRoundState::new_with_chip_unit(
                 simulator.players.clone(), button, first, initialized.pot_bb,
                 initialized.current_bet_bb, initialized.min_raise_increment_bb,
+                config.chip_unit_bb,
             )?);
         } else {
             simulator.runout_and_settle()?;
@@ -233,6 +234,21 @@ impl HandSimulator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simulator_rejects_wagers_below_the_configured_chip_unit() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.rake_fraction = 0.0;
+        let mut hand = HandSimulator::new(config, 0, 0xC41F).unwrap();
+        let before = hand.players().to_vec();
+        assert_eq!(
+            hand.apply_action(0, PlayerAction::RaiseTo(1.005)),
+            Err(HandSimulatorError::Betting(BettingRoundError::IllegalAction))
+        );
+        assert_eq!(hand.players(), before.as_slice());
+        hand.apply_action(0, PlayerAction::RaiseTo(1.01)).unwrap();
+    }
 
     #[test]
     fn preflop_fold_finishes_without_rake_and_preserves_chip_total() {
