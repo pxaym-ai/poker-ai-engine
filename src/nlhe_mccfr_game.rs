@@ -820,6 +820,34 @@ mod tests {
     }
 
     #[test]
+    fn exact_heads_up_second_actor_inclusion_probability_counts_deal_and_action() {
+        let all_cards = crate::nlhe::NlheDeck::new(&[]).unwrap().available_cards();
+        let known_cards = all_cards[4..].to_vec();
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        let (game, root) = NlheMccfrGame::new(
+            config, 0, &known_cards, ExactHeadsUpBuckets,
+        ).unwrap();
+
+        let mut dealt = root.clone();
+        for draw in [0.0, 0.0, 0.0, 0.0] {
+            dealt = game.sample_chance(&dealt, draw).unwrap().0;
+        }
+        let opponent_view = game.decision_view(&dealt).unwrap();
+        let call = opponent_view.actions().iter()
+            .position(|action| *action == PlayerAction::Call).unwrap();
+        let after_call = game.apply_action(&dealt, call).unwrap();
+        let target = game.decision_view(&after_call).unwrap().information_set;
+
+        let store = InformationSetStore::new();
+        let probability = game.average_strategy_inclusion_probability_with_store(
+            &root, target, 1, &store,
+        ).unwrap().expect("the exact second-actor information set is reachable");
+
+        assert!(probability.is_finite() && probability > 0.0 && probability <= 1.0);
+    }
+
+    #[test]
     fn heads_up_second_actor_probability_includes_opponent_call_policy_and_hand_deal() {
         let mut config = NlheConfig::six_max_default();
         config.player_count = 2;
@@ -1050,6 +1078,23 @@ mod tests {
                 "action {index}: observed mean {}, expected {}",
                 *value / SAMPLES as f64, expected_action / SAMPLES as f64);
         }
+    }
+
+    struct ExactHeadsUpBuckets;
+
+    impl NlheInformationSetAbstraction for ExactHeadsUpBuckets {
+        fn private_hand_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+            observation.exact_private_hand_bucket()
+        }
+        fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+            (observation.public_state().pot_bb * 100.0).round() as u32
+        }
+        fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64 {
+            observation.public_state().betting_history.len() as u64
+        }
+        fn preflop_first_actor_information_set_is_root_only(&self) -> bool { true }
+        fn preflop_private_hand_bucket_is_order_invariant(&self) -> bool { true }
+        fn preflop_heads_up_second_actor_information_set_is_unique(&self) -> bool { true }
     }
 
     struct AllHandsSameBucket;
