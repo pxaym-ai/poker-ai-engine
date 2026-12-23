@@ -16,6 +16,7 @@ pub struct SidePot {
 pub enum SidePotError {
     InvalidPlayerCount,
     InvalidContribution,
+    InvalidChipUnit,
     NoEligiblePlayerForPot,
 }
 
@@ -79,6 +80,75 @@ pub fn calculate_side_pots(
                 pots.push(SidePot {
                     amount_bb,
                     cap_bb: level,
+                    eligible_players,
+                });
+            }
+        }
+        previous_level = level;
+    }
+
+    Ok(pots)
+}
+
+/// Chip-grid-aware side-pot calculation for production NLHE settlement.
+/// Contributions that differ only by floating-point representation are first
+/// converted to integer chip units, preventing phantom side-pot layers.
+pub fn calculate_side_pots_with_chip_unit(
+    players: &[PublicPlayerState],
+    chip_unit_bb: f64,
+) -> Result<Vec<SidePot>, SidePotError> {
+    if !(2..=9).contains(&players.len()) {
+        return Err(SidePotError::InvalidPlayerCount);
+    }
+    if !chip_unit_bb.is_finite() || chip_unit_bb <= 0.0 {
+        return Err(SidePotError::InvalidChipUnit);
+    }
+
+    let mut contribution_units = Vec::with_capacity(players.len());
+    for player in players {
+        if !player.total_committed_bb.is_finite() || player.total_committed_bb < 0.0 {
+            return Err(SidePotError::InvalidContribution);
+        }
+        let units = player.total_committed_bb / chip_unit_bb;
+        if !units.is_finite()
+            || units > u64::MAX as f64
+            || (units - units.round()).abs() > 1e-7_f64.max(units.abs() * 1e-10)
+        {
+            return Err(SidePotError::InvalidContribution);
+        }
+        contribution_units.push(units.round() as u64);
+    }
+
+    let mut levels = contribution_units.clone();
+    levels.sort_unstable();
+    levels.dedup();
+
+    let mut pots: Vec<SidePot> = Vec::with_capacity(levels.len());
+    let mut previous_level = 0_u64;
+    for level in levels.into_iter().filter(|level| *level > 0) {
+        let contributors: Vec<usize> = contribution_units.iter()
+            .enumerate()
+            .filter_map(|(index, units)| (*units >= level).then_some(index))
+            .collect();
+        let eligible_players: Vec<usize> = contributors.iter().copied()
+            .filter(|index| !players[*index].folded)
+            .collect();
+
+        let amount_units = (level - previous_level) as u128 * contributors.len() as u128;
+        let amount_bb = amount_units as f64 * chip_unit_bb;
+        if !amount_bb.is_finite() {
+            return Err(SidePotError::InvalidContribution);
+        }
+        if amount_units > 0 {
+            if eligible_players.is_empty() {
+                let Some(last_pot) = pots.last_mut() else {
+                    return Err(SidePotError::NoEligiblePlayerForPot);
+                };
+                last_pot.amount_bb += amount_bb;
+            } else {
+                pots.push(SidePot {
+                    amount_bb,
+                    cap_bb: level as f64 * chip_unit_bb,
                     eligible_players,
                 });
             }
@@ -176,6 +246,18 @@ mod tests {
     }
 
     
+    #[test]
+    fn chip_grid_merges_equal_contributions_with_different_float_representations() {
+        let players = [
+            player(0.1 + 0.2, false),
+            player(0.3, false),
+        ];
+        let pots = calculate_side_pots_with_chip_unit(&players, 0.1).unwrap();
+        assert_eq!(pots.len(), 1);
+        assert!((pots[0].amount_bb - 0.6).abs() < 1e-12);
+        assert_eq!(pots[0].eligible_players, vec![0, 1]);
+    }
+
     #[test]
     fn preserves_tiny_positive_contributions() {
         let players = [player(1e-10, false), player(1e-10, false)];
