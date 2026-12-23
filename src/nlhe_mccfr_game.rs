@@ -3868,6 +3868,7 @@ mod tests {
 
         let started = Instant::now();
         let mut before = HashMap::new();
+        let mut regret_before = HashMap::new();
         let mut accumulated = 0_u64;
         let mut skipped = 0_u64;
         let mut visited = 0_u64;
@@ -3880,10 +3881,15 @@ mod tests {
             assert_eq!(stats.average_strategy_skipped_information_sets, 0);
             if iteration == 40 {
                 before = solver.store().accumulated_average_strategy_snapshot().unwrap();
+                regret_before = solver.store().regret_sum_snapshot();
             }
         }
         let after = solver.store().accumulated_average_strategy_snapshot().unwrap();
         let (common, new_sets, max_delta, mean_delta) = delta_metrics(&before, &after);
+        let regret_after = solver.store().regret_sum_snapshot();
+        let (_, _, max_regret_delta, _) = delta_metrics(&regret_before, &regret_after);
+        let max_regret_abs = regret_after.values().flat_map(|values| values.iter())
+            .map(|value| value.abs()).fold(0.0_f64, f64::max);
         for strategy in after.values() {
             assert!(!strategy.is_empty());
             assert!(strategy.iter().all(|probability|
@@ -3892,8 +3898,10 @@ mod tests {
         }
         assert!(!after.is_empty());
         assert!(max_delta.is_finite() && mean_delta.is_finite());
+        assert!(max_regret_abs.is_finite() && max_regret_abs > 0.0);
+        assert!(max_regret_delta.is_finite());
         println!(
-            "HU 100BB 50-iteration stability diagnostic: {:.3} s, visited={}, accumulated_updates={}, skipped={}, final_information_sets={}, common_40_to_50={}, new_sets={}, max_delta={:.6}, mean_delta={:.6}",
+            "HU 100BB 50-iteration stability diagnostic: {:.3} s, visited={}, accumulated_updates={}, skipped={}, final_information_sets={}, common_40_to_50={}, new_sets={}, max_delta={:.12e}, mean_delta={:.12e}, max_regret_abs={:.12e}, max_regret_delta={:.12e}",
             started.elapsed().as_secs_f64(),
             visited,
             accumulated,
@@ -3903,6 +3911,8 @@ mod tests {
             new_sets,
             max_delta,
             mean_delta,
+            max_regret_abs,
+            max_regret_delta,
         );
     }
 
