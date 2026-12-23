@@ -5373,7 +5373,61 @@ mod tests {
                     LazyMccfrNode::Chance => {
                         state = game.sample_chance(&state, chance_rng.next_f64()).unwrap().0;
                     }
-                        fn mean_and_ci(values: &[f64]) -> (f64, f64) {
+                    LazyMccfrNode::Decision { player, .. } => {
+                        let view = game.decision_view(&state).unwrap();
+                        assert_eq!(view.player, player);
+                        let action_index = if trained_player == Some(player) {
+                            let street_index = match state.deal.board().len() {
+                                0 => 0,
+                                3 => 1,
+                                4 => 2,
+                                5 => 3,
+                                other => panic!("invalid evaluation board length {other}"),
+                            };
+                            match solver.average_policy_for_state(&state).unwrap() {
+                                Some(policy) => {
+                                    covered[street_index] += 1;
+                                    let sample = action_rng.next_f64();
+                                    let mut cumulative = 0.0_f64;
+                                    let mut selected = None;
+                                    let mut last_positive = None;
+                                    for entry in policy {
+                                        let index = view.actions().iter()
+                                            .position(|action| *action == entry.action)
+                                            .expect("average policy action must be legal");
+                                        if entry.probability > 0.0 {
+                                            last_positive = Some(index);
+                                        }
+                                        cumulative += entry.probability;
+                                        if sample < cumulative {
+                                            selected = Some(index);
+                                            break;
+                                        }
+                                    }
+                                    selected.or(last_positive)
+                                        .expect("normalized policy must contain a positive action")
+                                }
+                                None => {
+                                    missing[street_index] += 1;
+                                    (action_rng.next_f64() * view.action_count() as f64)
+                                        as usize % view.action_count()
+                                }
+                            }
+                        } else {
+                            select_profile_action(
+                                view.actions(),
+                                opponent_style,
+                                action_rng.next_f64(),
+                                action_rng.next_f64(),
+                            )
+                        };
+                        state = game.apply_action(&state, action_index).unwrap();
+                    }
+                }
+            }
+        }
+
+        fn mean_and_ci(values: &[f64]) -> (f64, f64) {
             let mean = values.iter().sum::<f64>() / values.len() as f64;
             let variance = values.iter().map(|value| (value - mean).powi(2)).sum::<f64>()
                 / (values.len().saturating_sub(1).max(1)) as f64;
@@ -5449,58 +5503,6 @@ mod tests {
                     street_coverage[2], street_coverage[3],
                 );
             }
-        }
-    }
-      baseline_values[trained_player].push(baseline_utilities[trained_player]);
-                paired_differences[trained_player].push(
-                    trained_utilities[trained_player] - baseline_utilities[trained_player],
-                );
-                for street in 0..4 {
-                    policy_covered[trained_player][street] += covered[street];
-                    policy_missing[trained_player][street] += missing[street];
-                }
-            }
-        }
-        fn mean_and_ci(values: &[f64]) -> (f64, f64) {
-            let mean = values.iter().sum::<f64>() / values.len() as f64;
-            let variance = values.iter().map(|value| (value - mean).powi(2)).sum::<f64>()
-                / (values.len().saturating_sub(1).max(1)) as f64;
-            let half_width = 1.96 * (variance / values.len() as f64).sqrt();
-            (mean, half_width)
-        }
-        for player in 0..2 {
-            let (trained_mean, trained_ci) = mean_and_ci(&trained_values[player]);
-            let (baseline_mean, baseline_ci) = mean_and_ci(&baseline_values[player]);
-            let (difference_mean, difference_ci) = mean_and_ci(&paired_differences[player]);
-            let policy_covered_total = policy_covered[player].iter().sum::<u64>();
-            let policy_missing_total = policy_missing[player].iter().sum::<u64>();
-            let policy_queries = policy_covered_total + policy_missing_total;
-            let coverage = if policy_queries == 0 {
-                0.0
-            } else {
-                policy_covered_total as f64 / policy_queries as f64
-            };
-            let street_coverage: Vec<String> = (0..4).map(|street| {
-                let queries = policy_covered[player][street] + policy_missing[player][street];
-                let percent = if queries == 0 { 0.0 } else {
-                    policy_covered[player][street] as f64 / queries as f64 * 100.0
-                };
-                format!("{}/{} ({:.1}%)", policy_covered[player][street], queries, percent)
-            }).collect();
-            assert!(policy_covered_total > 0);
-            assert!(baseline_ci > 0.0,
-                "random baseline for player {player} must exercise more than one outcome");
-            println!(
-                "HU 100BB empirical EV vs uniform random, player {} ({} paired hands): trained={:.4} BB +/- {:.4}, random={:.4} BB +/- {:.4}, paired_delta={:.4} BB +/- {:.4}, trained_policy_coverage={:.2}% ({}/{} decisions), coverage_by_street=[preflop {}, flop {}, turn {}, river {}]",
-                player,
-                EVALUATION_HANDS,
-                trained_mean, trained_ci,
-                baseline_mean, baseline_ci,
-                difference_mean, difference_ci,
-                coverage * 100.0, policy_covered_total, policy_queries,
-                street_coverage[0], street_coverage[1],
-                street_coverage[2], street_coverage[3],
-            );
         }
     }
 
