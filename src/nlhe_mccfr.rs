@@ -504,6 +504,17 @@ pub trait NlheInformationSetAbstraction {
     fn private_hand_combos_for_bucket(&self, _bucket: u32) -> Option<Vec<[Card; 2]>> {
         None
     }
+    /// Enumerate concrete (unordered hole cards, street-ordered board) pairs
+    /// represented by a joint postflop abstraction key. None means the
+    /// abstraction cannot provide an exact joint preimage.
+    fn private_hand_board_preimages_for_bucket(
+        &self,
+        _private_hand_bucket: u32,
+        _public_state_bucket: u32,
+        _street: Street,
+    ) -> Option<Vec<([Card; 2], Vec<Card>)>> {
+        None
+    }
     fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32;
     /// True when public_state_bucket is the collision-free exact board key.
     fn public_board_bucket_is_exact(&self) -> bool {
@@ -696,6 +707,122 @@ impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
     }
 
     fn public_board_bucket_is_exact(&self) -> bool { true }
+
+    fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64 {
+        self.inner.betting_history_bucket(observation)
+    }
+
+    fn preflop_first_actor_information_set_is_root_only(&self) -> bool {
+        self.inner.preflop_first_actor_information_set_is_root_only()
+    }
+
+    fn preflop_private_hand_bucket_is_order_invariant(&self) -> bool { true }
+
+    fn preflop_heads_up_second_actor_information_set_is_unique(&self) -> bool {
+        self.inner.preflop_heads_up_second_actor_information_set_is_unique()
+    }
+
+    fn postflop_heads_up_second_actor_information_set_is_unique(&self) -> bool {
+        self.inner.postflop_heads_up_second_actor_information_set_is_unique()
+    }
+
+    fn postflop_heads_up_multi_action_information_set_union_is_exact(&self) -> bool {
+        self.inner.postflop_heads_up_multi_action_information_set_union_is_exact()
+    }
+
+    fn postflop_multiway_information_set_union_is_exact(&self) -> bool {
+        self.inner.postflop_multiway_information_set_union_is_exact()
+    }
+}
+
+/// Heads-up abstraction that uses 169 preflop classes and then merges
+/// postflop states only under global suit isomorphism. The postflop private key
+/// is canonicalized relative to the canonical board, preserving flush draws,
+/// blockers, and all rank information. Joint preimages are enumerable exactly.
+pub struct HeadsUpSuitIsomorphicAbstraction<A> {
+    inner: A,
+}
+
+pub const PREFLOP_HAND_CLASS_BUCKET_OFFSET: u32 = 1326;
+
+impl<A> HeadsUpSuitIsomorphicAbstraction<A> {
+    pub fn new(inner: A) -> Self { Self { inner } }
+    pub fn inner(&self) -> &A { &self.inner }
+    pub fn into_inner(self) -> A { self.inner }
+}
+
+impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
+    for HeadsUpSuitIsomorphicAbstraction<A>
+{
+    fn private_hand_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+        if observation.board().is_empty() {
+            PREFLOP_HAND_CLASS_BUCKET_OFFSET
+                + preflop_hand_class_bucket(observation.hole_cards())
+                    .expect("validated Hold'em hole cards")
+        } else {
+            canonical_private_hand_bucket_for_board(
+                observation.hole_cards(), observation.board(),
+            ).expect("validated joint hand/board state")
+        }
+    }
+
+    fn private_hand_combos_for_bucket(&self, bucket: u32) -> Option<Vec<[Card; 2]>> {
+        if bucket >= PREFLOP_HAND_CLASS_BUCKET_OFFSET {
+            preflop_hand_class_combos(bucket - PREFLOP_HAND_CLASS_BUCKET_OFFSET)
+        } else {
+            exact_private_hand_from_bucket(bucket).map(|hand| vec![hand])
+        }
+    }
+
+    fn private_hand_board_preimages_for_bucket(
+        &self,
+        private_hand_bucket: u32,
+        public_state_bucket: u32,
+        street: Street,
+    ) -> Option<Vec<([Card; 2], Vec<Card>)>> {
+        if street == Street::Preflop {
+            return None;
+        }
+        let canonical_hand = exact_private_hand_from_bucket(private_hand_bucket)?;
+        let canonical_board =
+            exact_public_board_from_bucket(public_state_bucket, street)?;
+        let mut preimages = Vec::new();
+
+        for permutation in all_suit_permutations() {
+            let Some(mut hand) = Some([
+                remap_card_suit(canonical_hand[0], permutation)?,
+                remap_card_suit(canonical_hand[1], permutation)?,
+            ]) else {
+                continue;
+            };
+            hand.sort_unstable_by_key(|card| card.id());
+            let mut board: Vec<Card> = canonical_board.iter()
+                .map(|card| remap_card_suit(*card, permutation))
+                .collect::<Option<Vec<_>>>()?;
+            if board.len() >= 3 {
+                board[..3].sort_unstable_by_key(|card| card.id());
+            }
+            if canonical_public_board_suit_bucket(&board) != Some(public_state_bucket)
+                || canonical_private_hand_bucket_for_board(hand, &board)
+                    != Some(private_hand_bucket)
+            {
+                continue;
+            }
+            if !preimages.iter().any(|(known_hand, known_board)|
+                *known_hand == hand && *known_board == board)
+            {
+                preimages.push((hand, board));
+            }
+        }
+        Some(preimages)
+    }
+
+    fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+        canonical_public_board_suit_bucket(observation.board())
+            .expect("validated Hold'em public board")
+    }
+
+    fn public_board_bucket_is_exact(&self) -> bool { false }
 
     fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64 {
         self.inner.betting_history_bucket(observation)
