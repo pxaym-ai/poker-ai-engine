@@ -4238,6 +4238,14 @@ mod tests {
         // use a uniform fallback and are counted separately.
         struct EvalRng(u64);
         impl EvalRng {
+            fn seeded(seed: u64) -> Self {
+                // SplitMix64 avoids correlated high bits when adjacent hand
+                // indices are used as deterministic evaluation seeds.
+                let mut value = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                Self(value ^ (value >> 31))
+            }
             fn next_u64(&mut self) -> u64 {
                 let mut x = self.0;
                 x ^= x << 13;
@@ -4259,8 +4267,8 @@ mod tests {
         ) -> (f64, u64, u64) {
             let game = solver.game();
             let mut state = solver.root_state().clone();
-            let mut chance_rng = EvalRng(seed ^ 0xA11C_E5EED);
-            let mut action_rng = EvalRng(seed ^ 0x5EED_1234);
+            let mut chance_rng = EvalRng::seeded(seed ^ 0xA11C_E5EED);
+            let mut action_rng = EvalRng::seeded(seed ^ 0x5EED_1234);
             let mut covered = 0_u64;
             let mut missing = 0_u64;
             loop {
@@ -4347,6 +4355,7 @@ mod tests {
             policy_covered as f64 / policy_queries as f64
         };
         assert!(policy_covered > 0);
+        assert!(baseline_ci > 0.0, "random baseline must exercise more than one outcome");
         println!(
             "HU 100BB empirical EV vs uniform random ({} paired hands): trained={:.4} BB +/- {:.4}, random={:.4} BB +/- {:.4}, paired_delta={:.4} BB +/- {:.4}, trained_policy_coverage={:.2}% ({}/{} decisions)",
             EVALUATION_HANDS,
