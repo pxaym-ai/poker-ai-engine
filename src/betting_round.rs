@@ -519,8 +519,8 @@ mod tests {
     #[test]
     fn arbitrary_bet_and_raise_sizes_still_enforce_minimum_and_stack_caps() {
         let players = vec![
-            player(5.0, 0.0, false, false),
-            player(100.0, 0.0, false, false),
+            player(10.0, 0.0, false, false),
+            player(10.0, 0.0, false, false),
         ];
         let mut round = BettingRoundState::new(players, 0, 0, 0.0, 0.0, 2.0).unwrap();
         let before = round.clone();
@@ -532,15 +532,15 @@ mod tests {
 
         round.apply_action(0, PlayerAction::BetTo(3.0)).unwrap();
         let before_raise = round.clone();
-        // A 5 BB target is below the 6 BB minimum raise; 6.01 exceeds
-        // this player's available 5 BB stack.
+        // A 5 BB target is below the 6 BB minimum raise; 10.01 exceeds
+        // this player's available 10 BB stack.
         assert_eq!(
             round.apply_action(1, PlayerAction::RaiseTo(5.0)),
             Err(BettingRoundError::IllegalAction)
         );
         assert_eq!(round, before_raise);
         assert_eq!(
-            round.apply_action(1, PlayerAction::RaiseTo(101.0)),
+            round.apply_action(1, PlayerAction::RaiseTo(10.01)),
             Err(BettingRoundError::IllegalAction)
         );
         assert_eq!(round, before_raise);
