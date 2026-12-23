@@ -746,6 +746,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             && self.abstraction.private_hand_combos_for_bucket(
                 information_set.private_hand_bucket,
             ).is_some()
+            && self.abstraction.preflop_private_hand_bucket_is_order_invariant()
             && information_set.player as usize == traverser
             && information_set.street == Street::Preflop
             && root.betting.players().len() == 2
