@@ -4102,7 +4102,7 @@ mod tests {
 
         let mut solver = NlheHeadsUpSolver::new(
             config, 0, &[],
-            crate::nlhe_mccfr::HeadsUpHandClassAbstraction::new(ExactHeadsUpBuckets),
+            crate::nlhe_mccfr::HeadsUpSuitIsomorphicAbstraction::new(ExactHeadsUpBuckets),
             0x100_BB,
         ).unwrap();
         let started = Instant::now();
@@ -4240,7 +4240,7 @@ mod tests {
         assert!(max_regret_abs.is_finite() && max_regret_abs > 0.0);
         assert!(max_regret_delta.is_finite());
         println!(
-            "HU 100BB 169-class 100-iteration strategy revisit diagnostic: {:.3} s, visited={}, accumulated_updates={}, skipped={}, final_information_sets={}, updated_common_90_to_100={}, new_sets={}, repeated_update_estimate={}, updates_per_information_set={:.6}, max_strategy_delta={:.12e}, mean_strategy_delta={:.12e}, max_regret_abs={:.12e}, max_regret_delta={:.12e}",
+            "HU 100BB 169-class 100-iteration suit-isomorphic strategy revisit diagnostic: {:.3} s, visited={}, accumulated_updates={}, skipped={}, final_information_sets={}, updated_common_90_to_100={}, new_sets={}, repeated_update_estimate={}, updates_per_information_set={:.6}, max_strategy_delta={:.12e}, mean_strategy_delta={:.12e}, max_regret_abs={:.12e}, max_regret_delta={:.12e}",
             started.elapsed().as_secs_f64(),
             visited,
             accumulated,
@@ -4283,7 +4283,7 @@ mod tests {
         }
         fn play_evaluation_hand(
             solver: &NlheHeadsUpSolver<
-                crate::nlhe_mccfr::HeadsUpHandClassAbstraction<ExactHeadsUpBuckets>
+                crate::nlhe_mccfr::HeadsUpSuitIsomorphicAbstraction<ExactHeadsUpBuckets>
             >,
             seed: u64,
             trained_player: Option<usize>,
