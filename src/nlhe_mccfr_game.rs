@@ -1087,7 +1087,6 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                 }
             }
 
-            let opponent = 1 - traverser;
             let ordered_deal_count = available.len()
                 * (available.len() - 1)
                 * (available.len() - 2)
@@ -4172,7 +4171,7 @@ mod tests {
         config.rake_cap_bb = None;
         let mut solver = NlheHeadsUpSolver::new(
             config, 0, &[],
-            crate::nlhe_mccfr::HeadsUpHandClassAbstraction::new(ExactHeadsUpBuckets),
+            crate::nlhe_mccfr::HeadsUpSuitIsomorphicAbstraction::new(ExactHeadsUpBuckets),
             0x100_BB_50,
         ).unwrap();
 
