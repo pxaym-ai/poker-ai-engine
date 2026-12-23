@@ -458,7 +458,9 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                 Street::River => 3,
                 Street::Preflop => return Ok(None),
             };
-            if cards_after_hole < target_board.len() + required_burn_cards {
+            if cards_after_hole
+                < information_set.street.board_card_count() + required_burn_cards
+            {
                 return Ok(None);
             }
             let flop_denominator = cards_after_hole
