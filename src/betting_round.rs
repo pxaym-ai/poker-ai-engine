@@ -152,12 +152,16 @@ impl BettingRoundState {
         let player = self.players[actor];
         let to_call = (self.current_bet_bb - player.committed_this_street_bb).max(0.0);
         let max_to = player.committed_this_street_bb + player.stack_bb;
+        let can_make_a_wager = self.players.iter()
+            .filter(|candidate| !candidate.folded && !candidate.all_in)
+            .count() >= 2;
         let mut actions = Vec::new();
 
         if to_call > EPSILON {
             actions.push(PlayerAction::Fold);
             actions.push(PlayerAction::Call);
-            if self.raise_rights[actor] && max_to > self.current_bet_bb + EPSILON {
+            if can_make_a_wager && self.raise_rights[actor]
+                && max_to > self.current_bet_bb + EPSILON {
                 let minimum_raise_to = self.current_bet_bb + self.min_raise_increment_bb;
                 if max_to >= minimum_raise_to {
                     actions.push(PlayerAction::RaiseTo(minimum_raise_to));
@@ -173,7 +177,8 @@ impl BettingRoundState {
             }
         } else {
             actions.push(PlayerAction::Check);
-            if self.raise_rights[actor] && max_to > self.current_bet_bb + EPSILON {
+            if can_make_a_wager && self.raise_rights[actor]
+                && max_to > self.current_bet_bb + EPSILON {
                 if self.current_bet_bb > EPSILON {
                     // A player who has matched a live bet (notably the big
                     // blind preflop) may check or raise; this is not a new bet.
@@ -494,6 +499,36 @@ mod tests {
         assert_eq!(round.active_player_count(), 9);
     }
 
+
+    #[test]
+    fn lone_actionable_player_cannot_bet_or_raise_into_all_in_opponents() {
+        let players = vec![
+            player(0.0, 1.0, false, true),
+            player(99.0, 1.0, false, false),
+        ];
+        let mut round = BettingRoundState::new(players, 0, 1, 2.0, 1.0, 1.0).unwrap();
+        let actions = round.legal_actions().unwrap();
+        assert_eq!(actions, vec![PlayerAction::Check]);
+        assert_eq!(
+            round.apply_action(1, PlayerAction::RaiseTo(2.0)),
+            Err(BettingRoundError::IllegalAction)
+        );
+    }
+
+    #[test]
+    fn lone_actionable_player_can_only_call_or_fold_facing_all_in_bet() {
+        let players = vec![
+            player(0.0, 2.0, false, true),
+            player(100.0, 0.0, false, false),
+        ];
+        let round = BettingRoundState::new(players, 0, 1, 2.0, 2.0, 2.0).unwrap();
+        let actions = round.legal_actions().unwrap();
+        assert!(actions.contains(&PlayerAction::Call));
+        assert!(actions.contains(&PlayerAction::Fold));
+        assert!(!actions.iter().any(|action| matches!(
+            action, PlayerAction::RaiseTo(_) | PlayerAction::AllIn
+        )));
+    }
 
     #[test]
     fn accepts_arbitrary_legal_bet_and_raise_sizes() {
