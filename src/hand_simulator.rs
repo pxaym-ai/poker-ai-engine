@@ -456,6 +456,24 @@ mod tests {
     }
 
     #[test]
+    fn players_all_in_from_forced_blinds_run_out_without_an_action() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.rake_fraction = 0.0;
+        let initial_total = 1.5;
+        // Button/SB can post only 0.5 BB and BB can post only 1 BB.
+        // Both are all-in before the first voluntary action.
+        let hand = HandSimulator::new_with_stacks(config, 0, 0xB11D, &[0.5, 1.0]).unwrap();
+        assert!(hand.is_complete());
+        assert_eq!(hand.current_actor(), None);
+        let result = hand.result().unwrap();
+        assert_eq!(result.reason, HandEndReason::Showdown);
+        assert_eq!(result.board.len(), 5);
+        assert!((result.settlement.total_pot_bb - initial_total).abs() < 1e-9);
+        assert!((result.final_stacks_bb.iter().sum::<f64>() - initial_total).abs() < 1e-9);
+    }
+
+    #[test]
     fn short_stack_all_in_call_runs_board_out_automatically() {
         let mut config = NlheConfig::six_max_default();
         config.player_count = 2;
