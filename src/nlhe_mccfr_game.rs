@@ -692,7 +692,6 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                 .map_err(|_| CfrTraversalError::InvalidGameState)?
             && root.betting.players().len() == 2
             && root.betting.current_player().is_some()
-            && root.betting.current_player() != Some(traverser)
             && root.deal.board().len() >= 3
         {
             return exact_traversal_inclusion_probability(
@@ -3224,6 +3223,76 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn heads_up_postflop_multi_action_inclusion_supports_traverser_root_actor() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.starting_stack_bb = 10.0;
+        let (game, mut root) =
+            NlheMccfrGame::new(config, 0, &[], MultiActionExactBuckets).unwrap();
+
+        for draw in [0.0, 0.0, 0.0, 0.0] {
+            root = game.sample_chance(&root, draw).unwrap().0;
+        }
+        let preflop = game.decision_view(&root).unwrap();
+        let call = preflop.actions().iter()
+            .position(|action| *action == PlayerAction::Call).unwrap();
+        root = game.apply_action(&root, call).unwrap();
+        let big_blind = game.decision_view(&root).unwrap();
+        let check = big_blind.actions().iter()
+            .position(|action| *action == PlayerAction::Check).unwrap();
+        root = game.apply_action(&root, check).unwrap();
+        for draw in [0.0, 0.0, 0.0, 0.0] {
+            root = game.sample_chance(&root, draw).unwrap().0;
+        }
+        assert_eq!(root.betting.current_player(), Some(1));
+
+        // The traversal root actor is player 1 (the traverser). Its actions
+        // are expanded, while player 0's two distinct raises are sampled.
+        let traverser_first = game.decision_view(&root).unwrap();
+        let first_bet = traverser_first.actions().iter()
+            .position(|action| matches!(action, PlayerAction::BetTo(_))).unwrap();
+        let after_bet = game.apply_action(&root, first_bet).unwrap();
+
+        let opponent_first = game.decision_view(&after_bet).unwrap();
+        let opponent_first_raise = opponent_first.actions().iter()
+            .position(|action| matches!(action, PlayerAction::RaiseTo(_))).unwrap();
+        let after_raise = game.apply_action(&after_bet, opponent_first_raise).unwrap();
+
+        let traverser_second = game.decision_view(&after_raise).unwrap();
+        let second_raise = traverser_second.actions().iter()
+            .position(|action| matches!(action, PlayerAction::RaiseTo(_))).unwrap();
+        let after_reraise = game.apply_action(&after_raise, second_raise).unwrap();
+
+        let opponent_second = game.decision_view(&after_reraise).unwrap();
+        let opponent_second_raise = opponent_second.actions().iter()
+            .position(|action| matches!(action, PlayerAction::RaiseTo(_))).unwrap();
+        let after_second_raise = game.apply_action(&after_reraise, opponent_second_raise).unwrap();
+        let target = game.decision_view(&after_second_raise).unwrap();
+        assert_eq!(target.player, 1);
+
+        let mut store = InformationSetStore::new();
+        let opponent_first_call = opponent_first.actions().iter()
+            .position(|action| *action == PlayerAction::Call).unwrap();
+        let mut first_policy = vec![0.0; opponent_first.action_count()];
+        first_policy[opponent_first_call] = 3.0;
+        first_policy[opponent_first_raise] = 2.0;
+        store.add_regret_deltas(opponent_first.information_set, &first_policy).unwrap();
+
+        let opponent_second_call = opponent_second.actions().iter()
+            .position(|action| *action == PlayerAction::Call).unwrap();
+        let mut second_policy = vec![0.0; opponent_second.action_count()];
+        second_policy[opponent_second_call] = 4.0;
+        second_policy[opponent_second_raise] = 1.0;
+        store.add_regret_deltas(opponent_second.information_set, &second_policy).unwrap();
+
+        let actual = game.average_strategy_inclusion_probability_with_store(
+            &root, target.information_set, 1, &store,
+        ).unwrap().unwrap();
+        assert!((actual - 0.08).abs() < 1e-12,
+            "traverser-root multi-action inclusion {actual}, expected 0.08");
+    }
 
     #[test]
     fn heads_up_turn_and_river_second_actor_inclusion_is_exact_and_unbiased() {
