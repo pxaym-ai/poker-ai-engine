@@ -433,4 +433,45 @@ mod tests {
         assert_eq!(round.active_player_count(), 9);
     }
 
+
+    #[test]
+    fn rejected_action_does_not_mutate_any_betting_state() {
+        let players = vec![
+            player(100.0, 0.0, false, false),
+            player(100.0, 0.0, false, false),
+            player(100.0, 0.0, false, false),
+        ];
+        let mut round = BettingRoundState::new(players, 0, 0, 0.0, 0.0, 2.0).unwrap();
+        round.apply_action(0, PlayerAction::BetTo(2.0)).unwrap();
+        let before = round.clone();
+
+        // 3 BB is not a legal opening size: it is neither the minimum bet
+        // nor an all-in. A rejected action must leave actor, pending flags,
+        // raise rights, stacks, commitments, and pot unchanged.
+        assert_eq!(
+            round.apply_action(1, PlayerAction::BetTo(3.0)),
+            Err(BettingRoundError::IllegalAction)
+        );
+        assert_eq!(round, before);
+    }
+
+    #[test]
+    fn short_all_in_reopens_response_but_not_raise_rights_for_prior_bettor() {
+        let players = vec![
+            player(100.0, 0.0, false, false),
+            player(2.5, 0.0, false, false),
+            player(100.0, 0.0, false, false),
+        ];
+        let mut round = BettingRoundState::new(players, 0, 0, 0.0, 0.0, 2.0).unwrap();
+        round.apply_action(0, PlayerAction::BetTo(2.0)).unwrap();
+        round.apply_action(1, PlayerAction::AllIn).unwrap();
+        assert_eq!(round.current_player(), Some(2));
+        assert!(round.legal_actions().unwrap().contains(&PlayerAction::Call));
+        round.apply_action(2, PlayerAction::Call).unwrap();
+        assert_eq!(round.current_player(), Some(0));
+        let actions = round.legal_actions().unwrap();
+        assert!(actions.contains(&PlayerAction::Call));
+        assert!(!actions.iter().any(|a| matches!(a, PlayerAction::RaiseTo(_) | PlayerAction::AllIn)));
+    }
+
 }
