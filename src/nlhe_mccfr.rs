@@ -254,6 +254,80 @@ pub fn exact_private_hand_from_bucket(bucket: u32) -> Option<[Card; 2]> {
     None
 }
 
+fn exact_card_from_id(id: u32) -> Option<Card> {
+    if id >= 52 {
+        return None;
+    }
+    let rank = match id / 4 {
+        0 => Rank::Two, 1 => Rank::Three, 2 => Rank::Four,
+        3 => Rank::Five, 4 => Rank::Six, 5 => Rank::Seven,
+        6 => Rank::Eight, 7 => Rank::Nine, 8 => Rank::Ten,
+        9 => Rank::Jack, 10 => Rank::Queen, 11 => Rank::King,
+        _ => Rank::Ace,
+    };
+    let suit = match id % 4 {
+        0 => Suit::Clubs, 1 => Suit::Diamonds,
+        2 => Suit::Hearts, _ => Suit::Spades,
+    };
+    Some(Card::new(rank, suit))
+}
+
+/// Collision-free board key: sorted flop cards followed by the turn and river
+/// cards in street order. The Street field supplies the board length.
+pub fn exact_public_board_bucket(board: &[Card]) -> Option<u32> {
+    if !matches!(board.len(), 0 | 3 | 4 | 5) {
+        return None;
+    }
+    let mut ids: Vec<u32> = board.iter().map(|card| card.id() as u32).collect();
+    if ids.iter().any(|id| *id >= 52) {
+        return None;
+    }
+    let mut unique = ids.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    if unique.len() != ids.len() {
+        return None;
+    }
+
+    if board.len() >= 3 {
+        ids[..3].sort_unstable();
+    }
+    let mut bucket = 0_u32;
+    for index in 0..ids.len() {
+        let shift = if index < 3 { index * 6 } else { 18 + (index - 3) * 6 };
+        bucket |= ids[index] << shift;
+    }
+    Some(bucket)
+}
+
+/// Decode an exact board key into canonical flop order plus turn/river order.
+pub fn exact_public_board_from_bucket(bucket: u32, street: Street) -> Option<Vec<Card>> {
+    let count = street.board_card_count();
+    if bucket >> (count * 6) != 0 {
+        return None;
+    }
+    if count == 0 {
+        return (bucket == 0).then(Vec::new);
+    }
+
+    let mut board = Vec::with_capacity(count);
+    for index in 0..count {
+        let shift = if index < 3 { index * 6 } else { 18 + (index - 3) * 6 };
+        let id = (bucket >> shift) & 0x3f;
+        let card = exact_card_from_id(id)?;
+        if board.contains(&card) {
+            return None;
+        }
+        board.push(card);
+    }
+    if board.len() >= 3 && !(board[0].id() < board[1].id()
+        && board[1].id() < board[2].id())
+    {
+        return None;
+    }
+    Some(board)
+}
+
 pub fn exact_private_hand_bucket(hole_cards: [Card; 2]) -> Option<u32> {
     let first = hole_cards[0].id() as u32;
     let second = hole_cards[1].id() as u32;
@@ -287,6 +361,10 @@ pub trait NlheInformationSetAbstraction {
         false
     }
     fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32;
+    /// True when public_state_bucket is the collision-free exact board key.
+    fn public_board_bucket_is_exact(&self) -> bool {
+        false
+    }
     fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64;
 
     /// Opt in only when no later preflop decision history in the same
@@ -390,6 +468,51 @@ impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
 
     fn postflop_multiway_information_set_union_is_exact(&self) -> bool {
         self.inner.postflop_multiway_information_set_union_is_exact()
+    }
+}
+
+/// Heads-up abstraction with exact private combos and exact street-specific
+/// public boards. The complete betting-history ID preserves all betting state;
+/// within one solver configuration, stacks and pot are determined by that
+/// history, so the public bucket can be dedicated to the exact board.
+pub struct ExactHeadsUpAbstraction<A> {
+    inner: A,
+}
+
+impl<A> ExactHeadsUpAbstraction<A> {
+    pub fn new(inner: A) -> Self { Self { inner } }
+    pub fn inner(&self) -> &A { &self.inner }
+    pub fn into_inner(self) -> A { self.inner }
+}
+
+impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
+    for ExactHeadsUpAbstraction<A>
+{
+    fn private_hand_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+        observation.exact_private_hand_bucket()
+    }
+
+    fn private_hand_bucket_is_exact_combo_index(&self) -> bool { true }
+
+    fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+        exact_public_board_bucket(&observation.public_state().board)
+            .expect("validated Hold'em board")
+    }
+
+    fn public_board_bucket_is_exact(&self) -> bool { true }
+
+    fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64 {
+        self.inner.betting_history_bucket(observation)
+    }
+
+    fn preflop_first_actor_information_set_is_root_only(&self) -> bool {
+        self.inner.preflop_first_actor_information_set_is_root_only()
+    }
+
+    fn preflop_private_hand_bucket_is_order_invariant(&self) -> bool { true }
+
+    fn preflop_heads_up_second_actor_information_set_is_unique(&self) -> bool {
+        self.inner.preflop_heads_up_second_actor_information_set_is_unique()
     }
 }
 
@@ -580,6 +703,35 @@ mod tests {
         assert!(view.actions().contains(&PlayerAction::Fold));
         assert!(view.actions().contains(&PlayerAction::Call));
         assert!(view.action_count() > 0);
+    }
+
+    #[test]
+    fn exact_public_board_bucket_canonicalizes_flop_and_preserves_turn_river() {
+        let flop = [
+            card(Rank::Four, Suit::Clubs),
+            card(Rank::Two, Suit::Spades),
+            card(Rank::Three, Suit::Hearts),
+        ];
+        let permuted = [flop[2], flop[0], flop[1]];
+        assert_eq!(exact_public_board_bucket(&flop), exact_public_board_bucket(&permuted));
+
+        let turn = card(Rank::King, Suit::Diamonds);
+        let river = card(Rank::Ace, Suit::Clubs);
+        let turn_board = [flop[0], flop[1], flop[2], turn];
+        let river_board = [flop[0], flop[1], flop[2], turn, river];
+        let turn_bucket = exact_public_board_bucket(&turn_board).unwrap();
+        let river_bucket = exact_public_board_bucket(&river_board).unwrap();
+        assert_eq!(
+            exact_public_board_from_bucket(turn_bucket, Street::Turn),
+            Some(vec![flop[1], flop[2], flop[0], turn].into_iter().collect()),
+        );
+        assert_ne!(turn_bucket, river_bucket);
+        assert_eq!(
+            exact_public_board_from_bucket(river_bucket, Street::River).unwrap().len(),
+            5,
+        );
+        assert_eq!(exact_public_board_bucket(&[]), Some(0));
+        assert_eq!(exact_public_board_from_bucket(0, Street::Preflop), Some(Vec::new()));
     }
 
     #[test]
