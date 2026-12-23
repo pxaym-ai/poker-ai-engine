@@ -824,29 +824,27 @@ mod tests {
     }
 
     #[test]
-    fn heads_up_hand_class_abstraction_uses_bucket_and_exact_preimage() {
-        let ace_spades = exact_card_from_id(48 + 3).unwrap();
-        let ace_hearts = exact_card_from_id(48 + 2).unwrap();
-        let king_spades = exact_card_from_id(44 + 3).unwrap();
-        let king_hearts = exact_card_from_id(44 + 2).unwrap();
-        let mut config = NlheConfig::six_max_default();
-        config.player_count = 2;
-        let (game, state) = NlheMccfrGame::new(
-            config, 0, &[],
-            HeadsUpHandClassAbstraction::new(AllHandsSameBucket),
+    fn heads_up_hand_class_abstraction_merges_equivalent_pairs_with_exact_preimage() {
+        let hand_a = [card(Rank::Ace, Suit::Spades), card(Rank::Ace, Suit::Hearts)];
+        let hand_b = [card(Rank::Ace, Suit::Diamonds), card(Rank::Ace, Suit::Clubs)];
+        let abstraction = HeadsUpHandClassAbstraction::new(ObservationOnlyBuckets);
+        let observation_a =
+            NlhePlayerObservation::new(0, hand_a, public_state()).unwrap();
+        let observation_b =
+            NlhePlayerObservation::new(0, hand_b, public_state()).unwrap();
+        let bucket = abstraction.private_hand_bucket(&observation_a);
+        assert_eq!(bucket, abstraction.private_hand_bucket(&observation_b));
+        let combos = abstraction.private_hand_combos_for_bucket(bucket).unwrap();
+        assert_eq!(combos.len(), 6);
+        assert!(combos.contains(&hand_a) || combos.contains(&[hand_a[1], hand_a[0]]));
+        assert!(abstraction.public_board_bucket_is_exact());
+
+        let betting = BettingRoundState::new(
+            public_state().players, 0, 0, 1.5, 1.0, 1.0,
         ).unwrap();
-        let mut dealt = state.clone();
-        for card in [ace_spades, king_spades, ace_hearts, king_hearts] {
-            dealt = game.draw_specific_card(&dealt, card).unwrap();
-        }
-        let view = game.decision_view(&dealt).unwrap();
-        let bucket = preflop_hand_class_bucket([ace_spades, ace_hearts]).unwrap();
-        assert_eq!(view.information_set.private_hand_bucket, bucket);
-        let combos = game.abstraction.private_hand_combos_for_bucket(bucket).unwrap();
-        assert_eq!(combos.len(), 4);
-        assert!(combos.contains(&[ace_spades, ace_hearts])
-            || combos.contains(&[ace_hearts, ace_spades]));
-        assert!(game.abstraction.public_board_bucket_is_exact());
+        let view_a = observation_a.abstracted_decision_view(&betting, &abstraction).unwrap();
+        let view_b = observation_b.abstracted_decision_view(&betting, &abstraction).unwrap();
+        assert_eq!(view_a.information_set, view_b.information_set);
     }
 
     #[test]
