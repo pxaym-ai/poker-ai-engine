@@ -28,6 +28,19 @@ use crate::street::Street;
 /// Exact probability of a particular street-ordered public board after the
 /// four private cards have been dealt. Burn-card identities are marginalized:
 /// flop cards are unordered, while turn and river positions are ordered.
+/// Probability of one specified pair of unordered hole-card hands assigned
+/// to two specified players under sequential four-card dealing.
+fn exact_hu_private_hand_assignment_probability(available_cards: usize) -> Option<f64> {
+    if available_cards < 4 {
+        return None;
+    }
+    let ordered_deal_count = available_cards
+        * (available_cards - 1)
+        * (available_cards - 2)
+        * (available_cards - 3);
+    Some(4.0 / ordered_deal_count as f64)
+}
+
 fn exact_public_board_deal_probability(cards_after_hole: usize, street: Street) -> Option<f64> {
     let (board_cards, burns) = match street {
         Street::Flop => (3, 1),
@@ -625,11 +638,11 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                 .resolve(information_set.betting_history_id)
                 .ok_or(CfrTraversalError::InvalidGameState)?
                 .to_vec();
-            let ordered_deal_count = available.len()
-                * (available.len() - 1)
-                * (available.len() - 2)
-                * (available.len() - 3);
-            let unordered_assignment_probability = 4.0 / ordered_deal_count as f64;
+            let Some(unordered_assignment_probability) =
+                exact_hu_private_hand_assignment_probability(available.len())
+            else {
+                return Ok(None);
+            };
             let mut inclusion_probability = 0.0_f64;
 
             // A bucket may represent multiple concrete joint hand/board
@@ -1563,6 +1576,48 @@ mod tests {
         // of rake. Dedicated cash-game tests opt into the production 3% rule.
         config.rake_fraction = 0.0;
         NlheMccfrGame::new(config, 0, &[], ExactVisibleBuckets).unwrap()
+    }
+
+    #[test]
+    fn hu_unordered_private_hand_probability_matches_ordered_deal_enumeration() {
+        fn visit(
+            deck_len: usize,
+            used: &mut [bool],
+            draws: &mut Vec<usize>,
+            matches: &mut usize,
+            total: &mut usize,
+        ) {
+            if draws.len() == 4 {
+                *total += 1;
+                let player_zero = [draws[0], draws[2]];
+                let player_one = [draws[1], draws[3]];
+                let mut p0 = player_zero;
+                let mut p1 = player_one;
+                p0.sort_unstable();
+                p1.sort_unstable();
+                if p0 == [0, 1] && p1 == [2, 3] { *matches += 1; }
+                return;
+            }
+            for card in 0..deck_len {
+                if used[card] { continue; }
+                used[card] = true;
+                draws.push(card);
+                visit(deck_len, used, draws, matches, total);
+                draws.pop();
+                used[card] = false;
+            }
+        }
+
+        let mut used = vec![false; 8];
+        let mut draws = Vec::with_capacity(4);
+        let mut matches = 0;
+        let mut total = 0;
+        visit(8, &mut used, &mut draws, &mut matches, &mut total);
+        let enumerated = matches as f64 / total as f64;
+        let formula = exact_hu_private_hand_assignment_probability(8).unwrap();
+        assert_eq!(matches, 4, "each player's two-card order is unobserved");
+        assert!((enumerated - formula).abs() < 1e-12);
+        assert_eq!(exact_hu_private_hand_assignment_probability(3), None);
     }
 
     #[test]
