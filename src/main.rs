@@ -25,6 +25,7 @@ mod hu_board_texture;
 mod hu_board_texture_audit;
 mod betting_round;
 mod hand_setup;
+mod hand_simulator;
 mod side_pot;
 mod showdown;
 
