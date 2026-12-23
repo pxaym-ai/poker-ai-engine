@@ -2193,6 +2193,141 @@ mod tests {
     }
 
     #[test]
+    fn rank_suit_postflop_inclusion_matches_exact_preimage_sum_on_all_streets_with_blockers() {
+        fn advance_to_target<A: NlheInformationSetAbstraction>(
+            game: &NlheMccfrGame<A>,
+            root: &NlheMccfrState,
+            traverser_hand: [Card; 2],
+            opponent_hand: [Card; 2],
+            board: &[Card],
+            street: Street,
+        ) -> NlheMccfrState {
+            let mut state = root.clone();
+            for card in [
+                traverser_hand[0], opponent_hand[0],
+                traverser_hand[1], opponent_hand[1],
+            ] {
+                state = game.draw_specific_card(&state, card).unwrap();
+            }
+            let call = game.decision_view(&state).unwrap().actions().iter()
+                .position(|action| *action == PlayerAction::Call).unwrap();
+            state = game.apply_action(&state, call).unwrap();
+            let check = game.decision_view(&state).unwrap().actions().iter()
+                .position(|action| *action == PlayerAction::Check).unwrap();
+            state = game.apply_action(&state, check).unwrap();
+
+            let mut apply_checks = |state: NlheMccfrState, count: usize| {
+                let mut current = state;
+                for _ in 0..count {
+                    let check = game.decision_view(&current).unwrap().actions().iter()
+                        .position(|action| *action == PlayerAction::Check).unwrap();
+                    current = game.apply_action(&current, check).unwrap();
+                }
+                current
+            };
+
+            state = game.deal_next_target_street(&state, &board[..3]).unwrap();
+            if street == Street::Flop {
+                return apply_checks(state, 1);
+            }
+            state = apply_checks(state, 2);
+            state = game.deal_next_target_street(&state, &board[..4]).unwrap();
+            if street == Street::Turn {
+                return apply_checks(state, 1);
+            }
+            state = apply_checks(state, 2);
+            state = game.deal_next_target_street(&state, board).unwrap();
+            apply_checks(state, 1)
+        }
+
+        let all_cards = crate::nlhe::NlheDeck::new(&[]).unwrap().available_cards();
+        // Twelve available cards are deliberately suit-asymmetric: rank two
+        // is missing one suit and rank five has only one available suit.
+        let available_ids = [0_u32, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12];
+        let available_cards: Vec<Card> = available_ids.iter()
+            .map(|id| all_cards[*id as usize]).collect();
+        let known_cards: Vec<Card> = all_cards.iter().copied()
+            .filter(|card| !available_cards.contains(card)).collect();
+        let target_board = [
+            all_cards[6], all_cards[7], all_cards[8], all_cards[9], all_cards[10],
+        ];
+        let actual_hand = [all_cards[0], all_cards[2]];
+        let opponent_hand = [all_cards[1], all_cards[3]];
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+
+        let (suit_game, suit_root) = NlheMccfrGame::new(
+            config, 0, &known_cards,
+            crate::nlhe_mccfr::HeadsUpPostflopRankSuitAbstraction::new(ExactHeadsUpBuckets),
+        ).unwrap();
+        let (exact_game, exact_root) = NlheMccfrGame::new(
+            config, 0, &known_cards,
+            crate::nlhe_mccfr::ExactHeadsUpAbstraction::new(ExactHeadsUpBuckets),
+        ).unwrap();
+        let remaining = suit_root.deal.available_cards();
+        let suit_invariant = remaining.iter().all(|card| {
+            let rank_id = card.id() / 4;
+            (0..4_u8).all(|suit_id| remaining.iter().any(|candidate|
+                candidate.id() == rank_id * 4 + suit_id
+            ))
+        });
+        assert!(!suit_invariant);
+
+        for street in [Street::Flop, Street::Turn, Street::River] {
+            let suit_state = advance_to_target(
+                &suit_game, &suit_root, actual_hand, opponent_hand,
+                &target_board, street,
+            );
+            let suit_target = suit_game.decision_view(&suit_state).unwrap();
+            assert_eq!(suit_target.player, 0);
+            assert_eq!(suit_target.information_set.street, street);
+
+            let abstraction =
+                crate::nlhe_mccfr::HeadsUpPostflopRankSuitAbstraction::new(ExactHeadsUpBuckets);
+            let preimages = abstraction.private_hand_board_preimages_for_bucket(
+                suit_target.information_set.private_hand_bucket,
+                suit_target.information_set.public_state_bucket,
+                street,
+            ).unwrap();
+            let valid_preimages: Vec<_> = preimages.into_iter().filter(|(hand, board)| {
+                hand.iter().all(|card| remaining.contains(card))
+                    && board.iter().all(|card| remaining.contains(card))
+                    && board.iter().all(|card| !hand.contains(card))
+            }).collect();
+            assert!(!valid_preimages.is_empty());
+
+            let suit_probability = suit_game
+                .average_strategy_inclusion_probability_with_store(
+                    &suit_root, suit_target.information_set, 0,
+                    &InformationSetStore::new(),
+                ).unwrap().unwrap();
+
+            let mut exact_probability_sum = 0.0_f64;
+            for (target_hand, board) in &valid_preimages {
+                let opponent: Vec<Card> = remaining.iter().copied()
+                    .filter(|card| !target_hand.contains(card) && !board.contains(card))
+                    .take(2).collect();
+                assert_eq!(opponent.len(), 2);
+                let exact_state = advance_to_target(
+                    &exact_game, &exact_root, *target_hand,
+                    [opponent[0], opponent[1]], &target_board, street,
+                );
+                let exact_target = exact_game.decision_view(&exact_state).unwrap();
+                assert_eq!(exact_target.player, 0);
+                let probability = exact_game
+                    .average_strategy_inclusion_probability_with_store(
+                        &exact_root, exact_target.information_set, 0,
+                        &InformationSetStore::new(),
+                    ).unwrap().unwrap();
+                exact_probability_sum += probability;
+            }
+
+            assert!((suit_probability - exact_probability_sum).abs() < 1e-12,
+                "{street:?}: bucket probability {suit_probability}, exact preimage sum {exact_probability_sum}");
+        }
+    }
+
+    #[test]
     fn rank_suit_postflop_inclusion_equals_sum_of_exact_joint_preimages() {
         let all_cards = crate::nlhe::NlheDeck::new(&[]).unwrap().available_cards();
         let known_cards = all_cards[8..].to_vec();
