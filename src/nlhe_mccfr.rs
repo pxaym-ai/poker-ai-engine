@@ -856,6 +856,142 @@ impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
     }
 }
 
+
+/// Experimental heads-up abstraction for testing postflop private-hand
+/// generalization while retaining exact public-board identity.
+///
+/// Preflop uses the standard 169 classes. Postflop, hole-card ranks retain
+/// their 169-class identity and each card's board-suit multiplicity is kept
+/// as a separate feature. This preserves whether either hole card participates
+/// in a flush draw (and whether both share a suit), while merging suit choices
+/// that are indistinguishable on the exact board.
+///
+/// This is deliberately an intermediate abstraction: board identity remains
+/// exact, so it does not by itself solve unseen-board coverage.
+pub struct HeadsUpPostflopRankSuitAbstraction<A> {
+    inner: A,
+}
+
+const POSTFLOP_RANK_SUIT_BUCKETS: u32 = 169 * 36;
+const POSTFLOP_PREFLOP_BUCKET_OFFSET: u32 = POSTFLOP_RANK_SUIT_BUCKETS;
+
+fn postflop_rank_suit_hand_bucket(hole_cards: [Card; 2], board: &[Card]) -> Option<u32> {
+    if board.len() < 3 || board.len() > 5
+        || hole_cards[0] == hole_cards[1]
+        || board.contains(&hole_cards[0])
+        || board.contains(&hole_cards[1])
+    {
+        return None;
+    }
+    let rank_class = preflop_hand_class_bucket(hole_cards)?;
+    let mut suit_counts = [0_u32; 2];
+    for (index, hole) in hole_cards.iter().enumerate() {
+        suit_counts[index] = board.iter()
+            .filter(|card| card.id() % 4 == hole.id() % 4)
+            .count() as u32;
+    }
+    let (first_count, second_count) = if hole_cards[0].id() / 4 == hole_cards[1].id() / 4 {
+        if suit_counts[0] <= suit_counts[1] {
+            (suit_counts[0], suit_counts[1])
+        } else {
+            (suit_counts[1], suit_counts[0])
+        }
+    } else if hole_cards[0].id() / 4 > hole_cards[1].id() / 4 {
+        (suit_counts[0], suit_counts[1])
+    } else {
+        (suit_counts[1], suit_counts[0])
+    };
+    Some(rank_class * 36 + first_count * 6 + second_count)
+}
+
+impl<A> HeadsUpPostflopRankSuitAbstraction<A> {
+    pub fn new(inner: A) -> Self { Self { inner } }
+    pub fn inner(&self) -> &A { &self.inner }
+    pub fn into_inner(self) -> A { self.inner }
+}
+
+impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
+    for HeadsUpPostflopRankSuitAbstraction<A>
+{
+    fn private_hand_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+        if observation.board().is_empty() {
+            POSTFLOP_PREFLOP_BUCKET_OFFSET
+                + preflop_hand_class_bucket(observation.hole_cards())
+                    .expect("validated Hold'em hole cards")
+        } else {
+            postflop_rank_suit_hand_bucket(
+                observation.hole_cards(), observation.board(),
+            ).expect("validated postflop hand and board")
+        }
+    }
+
+    fn private_hand_combos_for_bucket(&self, bucket: u32) -> Option<Vec<[Card; 2]>> {
+        if bucket >= POSTFLOP_PREFLOP_BUCKET_OFFSET {
+            preflop_hand_class_combos(bucket - POSTFLOP_PREFLOP_BUCKET_OFFSET)
+        } else {
+            preflop_hand_class_combos(bucket / 36)
+        }
+    }
+
+    fn private_hand_board_preimages_for_bucket(
+        &self,
+        private_hand_bucket: u32,
+        public_state_bucket: u32,
+        street: Street,
+    ) -> Option<Vec<([Card; 2], Vec<Card>)>> {
+        if street == Street::Preflop || private_hand_bucket >= POSTFLOP_RANK_SUIT_BUCKETS {
+            return None;
+        }
+        let board = exact_public_board_from_bucket(public_state_bucket, street)?;
+        let rank_class = private_hand_bucket / 36;
+        let mut preimages = Vec::new();
+        for hand in preflop_hand_class_combos(rank_class)? {
+            if hand.iter().any(|card| board.contains(card)) {
+                continue;
+            }
+            if postflop_rank_suit_hand_bucket(hand, &board) == Some(private_hand_bucket) {
+                preimages.push((hand, board.clone()));
+            }
+        }
+        Some(preimages)
+    }
+
+    fn public_state_bucket(&self, observation: &NlhePlayerObservation) -> u32 {
+        exact_public_board_bucket(observation.board())
+            .expect("validated Hold'em public board")
+    }
+
+    // The public key is a reversible exact board key, but report false here
+    // so the inclusion estimator uses the joint hand/board preimage method.
+    fn public_board_bucket_is_exact(&self) -> bool { false }
+
+    fn betting_history_bucket(&self, observation: &NlhePlayerObservation) -> u64 {
+        self.inner.betting_history_bucket(observation)
+    }
+
+    fn preflop_first_actor_information_set_is_root_only(&self) -> bool {
+        self.inner.preflop_first_actor_information_set_is_root_only()
+    }
+
+    fn preflop_private_hand_bucket_is_order_invariant(&self) -> bool { true }
+
+    fn preflop_heads_up_second_actor_information_set_is_unique(&self) -> bool {
+        self.inner.preflop_heads_up_second_actor_information_set_is_unique()
+    }
+
+    fn postflop_heads_up_second_actor_information_set_is_unique(&self) -> bool {
+        self.inner.postflop_heads_up_second_actor_information_set_is_unique()
+    }
+
+    fn postflop_heads_up_multi_action_information_set_union_is_exact(&self) -> bool {
+        self.inner.postflop_heads_up_multi_action_information_set_union_is_exact()
+    }
+
+    fn postflop_multiway_information_set_union_is_exact(&self) -> bool {
+        self.inner.postflop_multiway_information_set_union_is_exact()
+    }
+}
+
 /// A single MCCFR decision node's stable action-index mapping.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NlheDecisionView {
@@ -1719,6 +1855,71 @@ mod tests {
         let average_after_regret_update = average_policy_for_decision(&view, &store).unwrap().unwrap();
         assert!((average_after_regret_update[0].probability - 0.25).abs() < 1e-12);
         assert!((average_after_regret_update[last].probability - 0.75).abs() < 1e-12);
+    }
+
+
+    #[test]
+    fn postflop_rank_suit_bucket_is_order_invariant_and_preserves_flush_suit_count() {
+        let mut public = public_state();
+        public.street = Street::Flop;
+        public.board = vec![
+            card(Rank::Ace, Suit::Spades),
+            card(Rank::King, Suit::Spades),
+            card(Rank::Two, Suit::Diamonds),
+        ];
+        let suited_to_board = NlhePlayerObservation::new(
+            0,
+            [card(Rank::Queen, Suit::Spades), card(Rank::Jack, Suit::Hearts)],
+            public.clone(),
+        ).unwrap();
+        let unrelated_suits = NlhePlayerObservation::new(
+            0,
+            [card(Rank::Queen, Suit::Clubs), card(Rank::Jack, Suit::Hearts)],
+            public.clone(),
+        ).unwrap();
+        let reversed = NlhePlayerObservation::new(
+            0,
+            [card(Rank::Jack, Suit::Hearts), card(Rank::Queen, Suit::Spades)],
+            public,
+        ).unwrap();
+        let abstraction = HeadsUpPostflopRankSuitAbstraction::new(ObservationOnlyBuckets);
+        assert_ne!(
+            abstraction.private_hand_bucket(&suited_to_board),
+            abstraction.private_hand_bucket(&unrelated_suits),
+            "the board-suit count must distinguish a flush-draw-relevant hand"
+        );
+        assert_eq!(
+            abstraction.private_hand_bucket(&suited_to_board),
+            abstraction.private_hand_bucket(&reversed),
+            "hole-card order must not split one information set"
+        );
+    }
+
+    #[test]
+    fn postflop_rank_suit_bucket_enumerates_exact_joint_preimages() {
+        let mut public = public_state();
+        public.street = Street::Flop;
+        public.board = vec![
+            card(Rank::Ace, Suit::Spades),
+            card(Rank::King, Suit::Spades),
+            card(Rank::Two, Suit::Diamonds),
+        ];
+        let hand = [card(Rank::Queen, Suit::Spades), card(Rank::Jack, Suit::Hearts)];
+        let observation = NlhePlayerObservation::new(0, hand, public.clone()).unwrap();
+        let abstraction = HeadsUpPostflopRankSuitAbstraction::new(ObservationOnlyBuckets);
+        let private_bucket = abstraction.private_hand_bucket(&observation);
+        let public_bucket = abstraction.public_state_bucket(&observation);
+        let preimages = abstraction.private_hand_board_preimages_for_bucket(
+            private_bucket, public_bucket, Street::Flop,
+        ).unwrap();
+        assert!(preimages.iter().any(|(candidate, board)| {
+            (*candidate == hand || *candidate == [hand[1], hand[0]])
+                && *board == public.board
+        }));
+        assert!(!preimages.is_empty());
+        assert!(preimages.iter().all(|(candidate, board)| {
+            postflop_rank_suit_hand_bucket(*candidate, board) == Some(private_bucket)
+        }));
     }
 
 }
