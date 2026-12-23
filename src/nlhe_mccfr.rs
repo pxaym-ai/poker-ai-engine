@@ -369,9 +369,7 @@ impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
     }
 
     fn preflop_first_actor_information_set_is_root_only(&self) -> bool {
-        // Complete solver-scoped history identity prevents later preflop
-        // decisions from aliasing the empty-history root information set.
-        true
+        self.inner.preflop_first_actor_information_set_is_root_only()
     }
 
     fn preflop_private_hand_bucket_is_order_invariant(&self) -> bool {
@@ -379,9 +377,7 @@ impl<A: NlheInformationSetAbstraction> NlheInformationSetAbstraction
     }
 
     fn preflop_heads_up_second_actor_information_set_is_unique(&self) -> bool {
-        // Exact private cards plus complete ordered history make the response
-        // after the first opponent action unique within a preflop traversal.
-        true
+        self.inner.preflop_heads_up_second_actor_information_set_is_unique()
     }
 
     fn postflop_heads_up_second_actor_information_set_is_unique(&self) -> bool {
@@ -610,6 +606,7 @@ mod tests {
         assert_eq!(exact_private_hand_from_bucket(1326), None);
     }
 
+    #[test]
     fn exact_private_hand_bucket_is_order_invariant_and_distinguishes_all_combos() {
         let first = [card(Rank::Ace, Suit::Spades), card(Rank::King, Suit::Spades)];
         let reversed = [first[1], first[0]];
@@ -648,6 +645,22 @@ mod tests {
             first_observation.exact_private_hand_bucket(),
             second_observation.exact_private_hand_bucket(),
         );
+    }
+
+    #[test]
+    fn exact_private_hand_abstraction_preserves_inner_inclusion_guarantees() {
+        struct ConservativeBuckets;
+        impl NlheInformationSetAbstraction for ConservativeBuckets {
+            fn private_hand_bucket(&self, _observation: &NlhePlayerObservation) -> u32 { 0 }
+            fn public_state_bucket(&self, _observation: &NlhePlayerObservation) -> u32 { 0 }
+            fn betting_history_bucket(&self, _observation: &NlhePlayerObservation) -> u64 { 0 }
+        }
+
+        let abstraction = ExactPrivateHandAbstraction::new(ConservativeBuckets);
+        assert!(abstraction.private_hand_bucket_is_exact_combo_index());
+        assert!(abstraction.preflop_private_hand_bucket_is_order_invariant());
+        assert!(!abstraction.preflop_first_actor_information_set_is_root_only());
+        assert!(!abstraction.preflop_heads_up_second_actor_information_set_is_unique());
     }
 
     #[test]
