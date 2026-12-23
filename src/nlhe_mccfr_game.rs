@@ -4179,7 +4179,7 @@ mod tests {
         let (fold_game, fold_root) =
             NlheMccfrGame::new(fold_config, 0, &[], ExactHeadsUpBuckets).unwrap();
         let available = fold_root.deal.available_cards();
-        let mut fold_state = fold_root;
+        let mut fold_state = fold_root.clone();
         for card in &available[..4] {
             fold_state = fold_game.draw_specific_card(&fold_state, *card).unwrap();
         }
