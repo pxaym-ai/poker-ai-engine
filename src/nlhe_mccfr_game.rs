@@ -482,7 +482,22 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             // exact combo; summing over all disjoint opponent hands gives this
             // simple exact probability.
             if root.betting.current_player() == Some(traverser) {
-                let root_view = self.decision_view(root)?;
+                let root_public = PublicGameState {
+                    street: Street::Preflop,
+                    board: Vec::new(),
+                    players: root.betting.players().to_vec(),
+                    button: root.betting.button(),
+                    current_player: traverser,
+                    pot_bb: root.betting.pot_bb(),
+                    current_bet_bb: root.betting.current_bet_bb(),
+                    min_raise_increment_bb: root.betting.min_raise_increment_bb(),
+                    betting_history: Vec::new(),
+                };
+                let root_observation = NlhePlayerObservation::new(
+                    traverser, traverser_hand, root_public,
+                ).map_err(|_| CfrTraversalError::InvalidGameState)?;
+                let root_view =
+                    self.observation_decision_view(&root_observation, &root.betting)?;
                 if root_view.information_set == information_set {
                     let total_pairs = available.len() * (available.len() - 1) / 2;
                     return Ok(Some(1.0 / total_pairs as f64));
