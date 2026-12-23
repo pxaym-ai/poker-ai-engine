@@ -14,6 +14,20 @@ The existing suit-canonical board helper only quotients global suit relabelings.
 4. **Exact inclusion accounting.** Average-strategy accumulation must include every concrete joint (private hand, ordered board) preimage exactly once, with the correct deal/chance and opponent-action probabilities. A compressed key is not safe merely because its feature vector is deterministic.
 5. **No production switch without evidence.** Keep the current production/default abstraction unchanged until exhaustive small-domain audits, exact inclusion-probability tests, and strategy-quality comparisons pass.
 
+## Exact baseline census (Burnside test)
+
+The test-only Burnside census counts all legal street-specific public boards modulo the 24 global suit permutations. It preserves the unordered flop and ordered turn/river positions.
+
+| Street | Raw legal boards | Global-suit orbits | Reduction |
+|---|---:|---:|---:|
+| Flop | 22,100 | 1,755 | 92.06% |
+| Turn | 1,082,900 | 63,193 | 94.17% |
+| River | 51,979,200 | 2,554,656 | 95.09% |
+
+The orbit counts are exact combinatorial counts, not solver coverage or strategy-quality measurements. The test cross-checks the flop orbit count against the implementation's canonical board keys and checks divisibility required by Burnside's lemma.
+
+A first rejected candidate is rank-gap-only normalization: the same consecutive-rank pattern can represent a six-high straight or a seven-high straight. The evaluator regression test records this distinction, so a future rank/texture signature must preserve absolute rank strength rather than merge boards solely by normalized gaps.
+
 ## Proposed staged work
 
 ### Stage A — characterize the baseline
