@@ -37,6 +37,7 @@ pub struct BettingRoundState {
     pending: Vec<bool>,
     raise_rights: Vec<bool>,
     last_action_bet_bb: Vec<f64>,
+    chip_unit_bb: f64,
 }
 
 impl BettingRoundState {
@@ -51,6 +52,23 @@ impl BettingRoundState {
         current_bet_bb: f64,
         min_raise_increment_bb: f64,
     ) -> Result<Self, BettingRoundError> {
+        Self::new_with_chip_unit(
+            players, button, first_actor, pot_bb, current_bet_bb,
+            min_raise_increment_bb, 1e-12,
+        )
+    }
+
+    /// Create a betting round with an explicit minimum transferable chip.
+    /// All starting commitments and wager targets must remain on this grid.
+    pub fn new_with_chip_unit(
+        players: Vec<PublicPlayerState>,
+        button: usize,
+        first_actor: usize,
+        pot_bb: f64,
+        current_bet_bb: f64,
+        min_raise_increment_bb: f64,
+        chip_unit_bb: f64,
+    ) -> Result<Self, BettingRoundError> {
         if !(2..=9).contains(&players.len()) {
             return Err(BettingRoundError::InvalidPlayerCount);
         }
@@ -60,14 +78,23 @@ impl BettingRoundState {
         if !pot_bb.is_finite() || pot_bb < 0.0
             || !current_bet_bb.is_finite() || current_bet_bb < 0.0
             || !min_raise_increment_bb.is_finite() || min_raise_increment_bb <= 0.0
+            || !chip_unit_bb.is_finite() || chip_unit_bb <= 0.0
         {
             return Err(BettingRoundError::InvalidAmounts);
         }
 
+        let aligned = |amount: f64| {
+            let units = amount / chip_unit_bb;
+            units.is_finite()
+                && (units - units.round()).abs() <= 1e-7_f64.max(units.abs() * 1e-10)
+        };
         let mut maximum_commitment = 0.0_f64;
         for player in &players {
             if !player.stack_bb.is_finite() || player.stack_bb < 0.0
+                || !aligned(player.stack_bb)
                 || !player.committed_this_street_bb.is_finite()
+                || !aligned(player.committed_this_street_bb)
+                || !aligned(player.total_committed_bb)
                 || player.committed_this_street_bb < 0.0
                 || !player.total_committed_bb.is_finite()
                 || player.total_committed_bb + EPSILON < player.committed_this_street_bb
@@ -104,6 +131,7 @@ impl BettingRoundState {
             pending,
             raise_rights,
             last_action_bet_bb,
+            chip_unit_bb,
         })
     }
 
@@ -134,13 +162,14 @@ impl BettingRoundState {
         for player in &mut players {
             player.committed_this_street_bb = 0.0;
         }
-        Self::new(
+        Self::new_with_chip_unit(
             players,
             self.button,
             first_actor,
             self.pot_bb,
             0.0,
             min_bet_increment_bb,
+            self.chip_unit_bb,
         )
     }
 
@@ -231,6 +260,7 @@ impl BettingRoundState {
             // must also accept any target within the legal interval.
             PlayerAction::BetTo(target) => {
                 target.is_finite()
+                    && is_chip_aligned(target, self.chip_unit_bb)
                     && can_make_a_wager
                     && self.current_bet_bb <= EPSILON
                     && self.raise_rights[actor]
@@ -240,6 +270,7 @@ impl BettingRoundState {
             }
             PlayerAction::RaiseTo(target) => {
                 target.is_finite()
+                    && is_chip_aligned(target, self.chip_unit_bb)
                     && can_make_a_wager
                     && self.current_bet_bb > EPSILON
                     && self.raise_rights[actor]
@@ -349,6 +380,12 @@ impl BettingRoundState {
     }
 }
 
+fn is_chip_aligned(amount: f64, chip_unit_bb: f64) -> bool {
+    let units = amount / chip_unit_bb;
+    units.is_finite()
+        && (units - units.round()).abs() <= 1e-7_f64.max(units.abs() * 1e-10)
+}
+
 fn commit(player: &mut PublicPlayerState, amount: f64) -> f64 {
     let committed = amount.min(player.stack_bb);
     player.stack_bb = (player.stack_bb - committed).max(0.0);
@@ -382,6 +419,31 @@ mod tests {
             folded,
             all_in,
         }
+    }
+
+    #[test]
+    fn chip_unit_round_rejects_off_grid_wagers_without_mutating_state() {
+        let players = vec![player(10.0, 0.0, false, false), player(10.0, 0.0, false, false)];
+        let mut round = BettingRoundState::new_with_chip_unit(
+            players, 0, 0, 0.0, 0.0, 1.0, 0.01,
+        ).unwrap();
+        let before = round.clone();
+        assert_eq!(
+            round.apply_action(0, PlayerAction::BetTo(1.005)),
+            Err(BettingRoundError::IllegalAction)
+        );
+        assert_eq!(round, before);
+        round.apply_action(0, PlayerAction::BetTo(1.01)).unwrap();
+        assert!((round.players()[0].committed_this_street_bb - 1.01).abs() < EPSILON);
+    }
+
+    #[test]
+    fn chip_unit_round_rejects_off_grid_initial_commitments() {
+        let players = vec![player(9.995, 0.005, false, false), player(10.0, 0.0, false, false)];
+        assert_eq!(
+            BettingRoundState::new_with_chip_unit(players, 0, 0, 0.005, 0.005, 1.0, 0.01),
+            Err(BettingRoundError::InvalidPlayerState)
+        );
     }
 
     #[test]
