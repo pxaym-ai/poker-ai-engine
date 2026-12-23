@@ -653,6 +653,45 @@ mod tests {
         assert!((moved_button.utilities[1] - 0.00).abs() < EPSILON);
     }
 
+
+    #[test]
+    fn odd_chips_are_allocated_independently_in_side_pots() {
+        let players = [
+            player(0.03, false),
+            player(0.02, false),
+            player(0.02, true),
+            player(0.01, false),
+        ];
+        let hands = [
+            [c(Rank::Two, Suit::Clubs), c(Rank::Three, Suit::Clubs)],
+            [c(Rank::Four, Suit::Diamonds), c(Rank::Five, Suit::Diamonds)],
+            [c(Rank::Six, Suit::Hearts), c(Rank::Seven, Suit::Hearts)],
+            [c(Rank::Eight, Suit::Spades), c(Rank::Nine, Suit::Spades)],
+        ];
+        let royal_board = [
+            c(Rank::Ten, Suit::Spades), c(Rank::Jack, Suit::Spades),
+            c(Rank::Queen, Suit::Spades), c(Rank::King, Suit::Spades),
+            c(Rank::Ace, Suit::Spades),
+        ];
+        let result = settle_showdown_with_rules(
+            &players, &hands, &royal_board, 0.2, None, 3, 0.01,
+        ).unwrap();
+
+        // The unmatched cent is returned first. The remaining 0.07 BB is
+        // split into a 0.04 main pot and 0.03 side pot. Rake rounds down
+        // to one cent; the tied two-player side pot awards its odd cent
+        // independently, starting left of the button (seat zero).
+        assert!((result.uncalled_refunds_bb[0] - 0.01).abs() < EPSILON);
+        assert!((result.total_pot_bb - 0.07).abs() < EPSILON);
+        assert!((result.rake_bb - 0.01).abs() < EPSILON);
+        assert!((result.utilities[0] - 0.01).abs() < EPSILON);
+        assert!((result.utilities[1] - 0.00).abs() < EPSILON);
+        assert!((result.utilities[2] + 0.02).abs() < EPSILON);
+        assert!((result.utilities[3] - 0.00).abs() < EPSILON);
+        assert!((result.utilities.iter().sum::<f64>() + result.rake_bb).abs() < EPSILON);
+    }
+
+
     #[test]
     fn showdown_rake_rounds_down_to_chip_unit_and_preserves_conservation() {
         let players = [
