@@ -423,6 +423,29 @@ mod tests {
     }
 
     #[test]
+    fn cumulative_short_all_ins_below_full_raise_do_not_reopen_raise_rights() {
+        let players = vec![
+            player(100.0, 0.0, false, false),
+            player(2.5, 0.0, false, false),
+            player(3.5, 0.0, false, false),
+            player(100.0, 0.0, false, false),
+        ];
+        let mut round = BettingRoundState::new(players, 0, 0, 0.0, 0.0, 2.0).unwrap();
+
+        round.apply_action(0, PlayerAction::BetTo(2.0)).unwrap();
+        round.apply_action(1, PlayerAction::AllIn).unwrap(); // 2.0 -> 2.5
+        round.apply_action(2, PlayerAction::AllIn).unwrap(); // 2.5 -> 3.5
+        round.apply_action(3, PlayerAction::Call).unwrap();
+
+        assert_eq!(round.current_player(), Some(0));
+        let actions = round.legal_actions().unwrap();
+        assert!(actions.contains(&PlayerAction::Call));
+        assert!(!actions.iter().any(|action| matches!(
+            action, PlayerAction::RaiseTo(_) | PlayerAction::AllIn
+        )));
+    }
+
+    #[test]
     fn folding_everyone_else_ends_the_hand_action() {
         let players = vec![player(100.0, 0.0, false, false), player(100.0, 5.0, false, false)];
         let mut round = BettingRoundState::new(players, 0, 0, 5.0, 5.0, 2.0).unwrap();
