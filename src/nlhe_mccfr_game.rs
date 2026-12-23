@@ -131,6 +131,17 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
         self.decision_view(state)
     }
 
+    /// Build a decision view from a caller-supplied, player-scoped observation
+    /// and the matching public betting state. Callers provide their actual hole
+    /// cards and public hand state without exposing opponents' hidden cards.
+    pub fn decision_view_for_observation(
+        &self,
+        observation: &NlhePlayerObservation,
+        betting: &BettingRoundState,
+    ) -> Result<crate::nlhe_mccfr::NlheDecisionView, CfrTraversalError> {
+        self.observation_decision_view(observation, betting)
+    }
+
     fn decision_view(
         &self,
         state: &NlheMccfrState,
@@ -718,6 +729,21 @@ impl<A: NlheInformationSetAbstraction> NlheHeadsUpSolver<A> {
         state: &NlheMccfrState,
     ) -> Result<Option<Vec<crate::nlhe_mccfr::NlhePolicyAction>>, NlheHeadsUpSolverError> {
         let view = self.inner.game().decision_view_for_state(state)
+            .map_err(NlheHeadsUpSolverError::Traversal)?;
+        crate::nlhe_mccfr::average_policy_for_decision(&view, self.inner.store())
+            .map_err(NlheHeadsUpSolverError::Policy)
+    }
+
+    /// Query the trained average strategy for a real external observation.
+    /// Returns None until this information set has received average-strategy
+    /// accumulation; it never substitutes a regret-matched fallback.
+    pub fn average_policy_for_observation(
+        &self,
+        observation: &NlhePlayerObservation,
+        betting: &BettingRoundState,
+    ) -> Result<Option<Vec<crate::nlhe_mccfr::NlhePolicyAction>>, NlheHeadsUpSolverError> {
+        let view = self.inner.game()
+            .decision_view_for_observation(observation, betting)
             .map_err(NlheHeadsUpSolverError::Traversal)?;
         crate::nlhe_mccfr::average_policy_for_decision(&view, self.inner.store())
             .map_err(NlheHeadsUpSolverError::Policy)
@@ -2818,6 +2844,35 @@ mod tests {
         assert!((solver.root_state().betting.players()[1].committed_this_street_bb - 1.0).abs() < 1e-12);
         assert_eq!(solver.game().node(solver.root_state()).unwrap(), LazyMccfrNode::Chance);
         assert!(solver.store().accumulated_average_strategy_snapshot().unwrap().is_empty());
+    }
+
+
+    #[test]
+    fn heads_up_solver_queries_policy_from_external_player_observation() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.starting_stack_bb = 100.0;
+        let solver = NlheHeadsUpSolver::new(
+            config.clone(), 0, &[], AllHandsSameBucket, 0x4855_0B5,
+        ).unwrap();
+        let (game, mut state) =
+            NlheMccfrGame::new(config, 0, &[], AllHandsSameBucket).unwrap();
+        for draw in [0.0, 0.0, 0.0, 0.0] {
+            state = game.sample_chance(&state, draw).unwrap().0;
+        }
+
+        let observation = game.observation(&state).unwrap();
+        let external_view = solver.game()
+            .decision_view_for_observation(&observation, state.betting())
+            .unwrap();
+        let state_view = solver.game().decision_view_for_state(&state).unwrap();
+        assert_eq!(external_view.player, state_view.player);
+        assert_eq!(external_view.actions(), state_view.actions());
+        assert_eq!(external_view.information_set, state_view.information_set);
+        assert_eq!(
+            solver.average_policy_for_observation(&observation, state.betting()).unwrap(),
+            None,
+        );
     }
 
     #[test]
