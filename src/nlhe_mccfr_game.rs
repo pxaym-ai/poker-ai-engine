@@ -402,10 +402,22 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
         traverser: usize,
         store: &InformationSetStore,
     ) -> Result<Option<f64>, CfrTraversalError> {
+        let joint_postflop_preimages = if information_set.street != Street::Preflop
+            && !self.abstraction.public_board_bucket_is_exact()
+        {
+            self.abstraction.private_hand_board_preimages_for_bucket(
+                information_set.private_hand_bucket,
+                information_set.public_state_bucket,
+                information_set.street,
+            )
+        } else {
+            None
+        };
         if self.abstraction.private_hand_combos_for_bucket(
                 information_set.private_hand_bucket,
             ).is_some()
-            && self.abstraction.public_board_bucket_is_exact()
+            && (self.abstraction.public_board_bucket_is_exact()
+                || joint_postflop_preimages.is_some())
             && information_set.player as usize == traverser
             && information_set.street != Street::Preflop
             && root.betting.players().len() == 2
@@ -413,20 +425,29 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             && root.betting_history.is_empty()
             && root.deal.is_initial()
         {
-            let Some(traverser_hands) = self.abstraction.private_hand_combos_for_bucket(
-                information_set.private_hand_bucket,
-            ) else {
-                return Ok(None);
-            };
-            let Some(target_board) = exact_public_board_from_bucket(
-                information_set.public_state_bucket, information_set.street,
-            ) else {
-                return Ok(None);
-            };
+            let preimages: Vec<([Card; 2], Vec<Card>)> =
+                if self.abstraction.public_board_bucket_is_exact() {
+                    let Some(traverser_hands) = self.abstraction.private_hand_combos_for_bucket(
+                        information_set.private_hand_bucket,
+                    ) else {
+                        return Ok(None);
+                    };
+                    let Some(target_board) = exact_public_board_from_bucket(
+                        information_set.public_state_bucket, information_set.street,
+                    ) else {
+                        return Ok(None);
+                    };
+                    traverser_hands.into_iter()
+                        .map(|hand| (hand, target_board.clone()))
+                        .collect()
+                } else {
+                    let Some(preimages) = joint_postflop_preimages else {
+                        return Ok(None);
+                    };
+                    preimages
+                };
             let available = root.deal.available_cards();
-            if available.len() < 8
-                || target_board.iter().any(|card| !available.contains(card))
-            {
+            if available.len() < 8 {
                 return Ok(None);
             }
 
@@ -474,10 +495,11 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             let unordered_assignment_probability = 4.0 / ordered_deal_count as f64;
             let mut inclusion_probability = 0.0_f64;
 
-            // A bucket may represent multiple concrete hole-card combos.
-            // Sum the disjoint deal events for every combo in its exact preimage.
-            for traverser_hand in traverser_hands {
+            // A bucket may represent multiple concrete joint hand/board
+            // states. Sum each disjoint chance event exactly once.
+            for (traverser_hand, target_board) in preimages {
                 if traverser_hand.iter().any(|card| !available.contains(card))
+                    || target_board.iter().any(|card| !available.contains(card))
                     || target_board.iter().any(|card| traverser_hand.contains(card))
                 {
                     continue;
