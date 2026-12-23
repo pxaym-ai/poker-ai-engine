@@ -8,7 +8,7 @@ use crate::betting_round::{
 };
 use crate::cfr_traversal::CfrTraversalError;
 use crate::hand_setup::{initialize_hand, HandSetupError};
-use crate::lazy_mccfr::{exact_traversal_inclusion_probability, LazyMccfrGame, LazyMccfrNode};
+use crate::lazy_mccfr::{exact_traversal_inclusion_probability, LazyMccfrGame, LazyMccfrNode, LazyMccfrSolver, LazyMccfrIterationStats};
 use crate::information_set::{BettingHistoryInterner, InformationSetStore};
 use std::sync::Mutex;
 use crate::nlhe::{
@@ -28,6 +28,8 @@ pub enum NlheMccfrInitError {
     Deal(NlheLazyDealError),
     Betting(BettingRoundError),
     NoPreflopActor,
+    HeadsUpOnly,
+    Traversal(CfrTraversalError),
 }
 
 impl From<HandSetupError> for NlheMccfrInitError {
@@ -55,7 +57,7 @@ impl NlheMccfrState {
     pub fn public_betting_history(&self) -> &[BettingEvent] { &self.betting_history }
 }
 
-/// Preflop NLHE game adapter. The abstraction is deliberately generic and
+/// Full-hand NLHE game adapter. The abstraction is deliberately generic and
 /// receives only player-scoped observations.
 pub struct NlheMccfrGame<A: NlheInformationSetAbstraction> {
     abstraction: A,
@@ -120,6 +122,13 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
         };
         NlhePlayerObservation::new(player, hole_cards, public)
             .map_err(|_| CfrTraversalError::InvalidGameState)
+    }
+
+    pub fn decision_view_for_state(
+        &self,
+        state: &NlheMccfrState,
+    ) -> Result<crate::nlhe_mccfr::NlheDecisionView, CfrTraversalError> {
+        self.decision_view(state)
     }
 
     fn decision_view(
@@ -635,6 +644,83 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             return Ok(None);
         }
         Ok(Some(matching_pairs as f64 / total_pairs as f64))
+    }
+}
+
+
+/// Errors returned by the dedicated heads-up NLHE training facade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NlheHeadsUpSolverError {
+    Initialization(NlheMccfrInitError),
+    Traversal(CfrTraversalError),
+    Policy(crate::nlhe_mccfr::NlhePolicyError),
+}
+
+/// End-to-end heads-up NLHE external-sampling MCCFR session.
+///
+/// The solver owns the real NLHE game adapter, root state, and information-set
+/// store. Training traverses the full hand from preflop through fold or
+/// evaluated showdown terminals. Policy queries are always read from the
+/// accumulated average strategy, never from traversal sampling probabilities.
+pub struct NlheHeadsUpSolver<A: NlheInformationSetAbstraction> {
+    inner: LazyMccfrSolver<NlheMccfrGame<A>>,
+}
+
+impl<A: NlheInformationSetAbstraction> NlheHeadsUpSolver<A> {
+    pub fn new(
+        config: NlheConfig,
+        button: usize,
+        known_cards: &[Card],
+        abstraction: A,
+        seed: u64,
+    ) -> Result<Self, NlheHeadsUpSolverError> {
+        if config.player_count != 2 {
+            return Err(NlheHeadsUpSolverError::Initialization(
+                NlheMccfrInitError::HeadsUpOnly,
+            ));
+        }
+        let (game, root) = NlheMccfrGame::new(
+            config, button, known_cards, abstraction,
+        ).map_err(|error| NlheHeadsUpSolverError::Initialization(error))?;
+        let inner = LazyMccfrSolver::new(game, root, 2, seed)
+            .map_err(NlheHeadsUpSolverError::Traversal)?;
+        Ok(Self { inner })
+    }
+
+    pub fn iteration(&self) -> u64 { self.inner.iteration() }
+
+    pub fn root_state(&self) -> &NlheMccfrState { self.inner.root() }
+
+    pub fn game(&self) -> &NlheMccfrGame<A> { self.inner.game() }
+
+    pub fn store(&self) -> &InformationSetStore { self.inner.store() }
+
+    pub fn step(&mut self) -> Result<LazyMccfrIterationStats, NlheHeadsUpSolverError> {
+        self.inner.step().map_err(NlheHeadsUpSolverError::Traversal)
+    }
+
+    pub fn run_iterations(
+        &mut self,
+        iterations: u64,
+    ) -> Result<Vec<LazyMccfrIterationStats>, NlheHeadsUpSolverError> {
+        let mut results = Vec::with_capacity(iterations.min(usize::MAX as u64) as usize);
+        for _ in 0..iterations {
+            results.push(self.step()?);
+        }
+        Ok(results)
+    }
+
+    /// Query the accumulated average policy at a real state reached by this
+    /// game's transitions. Returns None until that information set has
+    /// actually received a valid average-strategy update.
+    pub fn average_policy_for_state(
+        &self,
+        state: &NlheMccfrState,
+    ) -> Result<Option<Vec<crate::nlhe_mccfr::NlhePolicyAction>>, NlheHeadsUpSolverError> {
+        let view = self.inner.game().decision_view_for_state(state)
+            .map_err(NlheHeadsUpSolverError::Traversal)?;
+        crate::nlhe_mccfr::average_policy_for_decision(&view, self.inner.store())
+            .map_err(NlheHeadsUpSolverError::Policy)
     }
 }
 
