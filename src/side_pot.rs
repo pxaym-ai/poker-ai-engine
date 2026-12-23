@@ -239,7 +239,10 @@ mod tests {
                 state
             };
             let mut inputs = Vec::with_capacity(count);
-            for _ in 0..count {
+            // Keep at least one live contributor so every non-zero layer has
+            // an eligible recipient or is valid dead money above that layer.
+            inputs.push(player(1.0 + (next() % 100) as f64 * 0.25, false));
+            for _ in 1..count {
                 let units = next() % 101;
                 let folded = next() % 4 == 0;
                 inputs.push(player(units as f64 * 0.25, folded));
