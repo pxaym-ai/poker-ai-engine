@@ -639,13 +639,15 @@ mod tests {
         let result = settle_showdown_with_rules(
             &players, &hands, &royal_board, 0.0, None, 0, 0.01,
         ).unwrap();
-        assert!((result.utilities[0] - 0.01).abs() < EPSILON);
-        assert!((result.utilities[1] - 0.00).abs() < EPSILON);
+        // Button is seat 0, so seat 1 is first clockwise and receives
+        // the odd cent; seat 0 receives the base share.
+        assert!((result.utilities[0] - 0.00).abs() < EPSILON);
+        assert!((result.utilities[1] - 0.01).abs() < EPSILON);
         assert!((result.utilities[2] + 0.01).abs() < EPSILON);
         assert!((result.utilities.iter().sum::<f64>()).abs() < EPSILON);
 
-        // Move the button: seat zero is now first clockwise among the tied
-        // winners and receives the odd chip instead.
+        // Move the button to seat 1: seat zero is now first clockwise
+        // among the tied winners and receives the odd chip instead.
         let moved_button = settle_showdown_with_rules(
             &players, &hands, &royal_board, 0.0, None, 1, 0.01,
         ).unwrap();
