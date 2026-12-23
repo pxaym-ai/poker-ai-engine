@@ -36,7 +36,45 @@ use decision::{evaluate_call_decision, CallRecommendation};
 use street::Street;
 use nlhe::NlheConfig;
 
+
+fn run_hand_simulation(seed: u64) {
+    let config = NlheConfig::six_max_default();
+    let mut hand = match hand_simulator::HandSimulator::new(config, 0, seed) {
+        Ok(hand) => hand,
+        Err(error) => {
+            eprintln!("Hand simulation setup failed: {:?}", error);
+            std::process::exit(1);
+        }
+    };
+    println!("Running deterministic six-max NLHE hand (seed {})", seed);
+    while !hand.is_complete() {
+        let actor = hand.current_actor().expect("active hand must have an actor");
+        let legal = hand.legal_actions().expect("legal actions must be available");
+        let action = if legal.contains(&betting_round::PlayerAction::Check) {
+            betting_round::PlayerAction::Check
+        } else if legal.contains(&betting_round::PlayerAction::Call) {
+            betting_round::PlayerAction::Call
+        } else {
+            betting_round::PlayerAction::Fold
+        };
+        println!("Player {}: {:?}", actor, action);
+        if let Err(error) = hand.apply_action(actor, action) {
+            eprintln!("Hand simulation action failed: {:?}", error);
+            std::process::exit(1);
+        }
+    }
+    let result = hand.result().expect("completed hand must have a result");
+    println!("Result: {:?}; board cards: {}; rake: {:.3} BB", result.reason, result.board.len(), result.settlement.rake_bb);
+    println!("Final stacks (BB): {:?}", result.final_stacks_bb);
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("simulate-hand") {
+        let seed = args.get(2).and_then(|value| value.parse::<u64>().ok()).unwrap_or(20261223);
+        run_hand_simulation(seed);
+        return;
+    }
     let config = NlheConfig::six_max_default();
     let rake_cap = config.rake_cap_bb.map_or_else(
         || "uncapped".to_string(),
