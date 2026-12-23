@@ -8,9 +8,10 @@ use crate::betting_round::{
 };
 use crate::cfr_traversal::CfrTraversalError;
 use crate::hand_setup::{initialize_hand, HandSetupError};
-use crate::lazy_mccfr::{exact_traversal_inclusion_probability, LazyMccfrGame, LazyMccfrNode, LazyMccfrSolver, LazyMccfrIterationStats};
+use crate::lazy_mccfr::{LazyMccfrGame, LazyMccfrNode, LazyMccfrSolver, LazyMccfrIterationStats};
 use crate::information_set::{BettingHistoryInterner, InformationSetStore};
 use std::sync::Mutex;
+use std::collections::HashMap;
 use crate::nlhe::{
     NlheConfig, NlheLazyDealError, NlheLazyDealState, NlheDealPhase,
     PublicGameState, BettingEvent, BettingActionKind,
@@ -251,6 +252,124 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
         .map(|result| result.utilities)
         .map_err(|_| CfrTraversalError::InvalidTerminalUtilities)
     }
+    /// Exact within-street inclusion probability for a traversal rooted
+    /// after the board has been dealt. The interner ID in InformationSetKey
+    /// identifies the complete ordered betting history, so there is one
+    /// target history to replay; only opponent actions contribute sampling
+    /// probability because traverser actions are expanded.
+    fn exact_postflop_history_inclusion_probability(
+        &self,
+        root: &NlheMccfrState,
+        information_set: crate::information_set::InformationSetKey,
+        traverser: usize,
+        store: &InformationSetStore,
+    ) -> Result<Option<f64>, CfrTraversalError> {
+        let target_history = self.history_interner.lock()
+            .map_err(|_| CfrTraversalError::InvalidGameState)?
+            .resolve(information_set.betting_history_id)
+            .ok_or(CfrTraversalError::InvalidGameState)?
+            .to_vec();
+
+        if target_history.len() < root.betting_history.len() {
+            return Ok(None);
+        }
+        for (key, event) in target_history.iter().zip(&root.betting_history) {
+            let action = match event.action {
+                BettingActionKind::Fold => 1,
+                BettingActionKind::Check => 2,
+                BettingActionKind::Call => 3,
+                BettingActionKind::Bet => 4,
+                BettingActionKind::Raise => 5,
+                BettingActionKind::AllIn => 6,
+            };
+            if key.player != event.player
+                || key.action != action
+                || key.amount_to_bb_bits != event.amount_to_bb.to_bits()
+            {
+                return Ok(None);
+            }
+        }
+
+        let target_street = information_set.street;
+        let root_board_count = root.deal.board().len();
+        if root_board_count < 3
+            || Street::from_board(root.deal.board())
+                .map_err(|_| CfrTraversalError::InvalidGameState)? != target_street
+        {
+            return Ok(None);
+        }
+
+        let mut state = root.clone();
+        let mut probability = 1.0_f64;
+        let mut sampled_actions = HashMap::new();
+
+        for event in target_history.iter().skip(root.betting_history.len()) {
+            if state.deal.board().len() != root_board_count
+                || state.betting.is_complete()
+            {
+                return Ok(None);
+            }
+            let actor = event.player as usize;
+            if actor >= state.betting.players().len()
+                || state.betting.current_player() != Some(actor)
+            {
+                return Ok(None);
+            }
+
+            let view = self.decision_view(&state)?;
+            let expected_amount = f64::from_bits(event.amount_to_bb_bits);
+            let action_index = view.actions().iter().position(|action| {
+                match (event.action, action) {
+                    (1, PlayerAction::Fold) => true,
+                    (2, PlayerAction::Check) => true,
+                    (3, PlayerAction::Call) => true,
+                    (4, PlayerAction::BetTo(amount)) =>
+                        (*amount - expected_amount).abs() <= 1e-9,
+                    (5, PlayerAction::RaiseTo(amount)) =>
+                        (*amount - expected_amount).abs() <= 1e-9,
+                    (6, PlayerAction::AllIn) => true,
+                    _ => false,
+                }
+            });
+            let Some(action_index) = action_index else {
+                return Ok(None);
+            };
+
+            if actor != traverser {
+                if let Some(previous) = sampled_actions.get(&view.information_set) {
+                    if *previous != action_index {
+                        return Ok(None);
+                    }
+                } else {
+                    let strategy = store.current_strategy_or_uniform(
+                        view.information_set, view.action_count(),
+                    ).map_err(CfrTraversalError::InformationSet)?;
+                    probability *= strategy[action_index];
+                    if !probability.is_finite() || probability <= 0.0 {
+                        return Ok(None);
+                    }
+                    sampled_actions.insert(view.information_set, action_index);
+                }
+            }
+
+            state = self.apply_action(&state, action_index)?;
+        }
+
+        if state.deal.board().len() != root_board_count
+            || state.betting.current_player() != Some(traverser)
+        {
+            return Ok(None);
+        }
+        let target_view = self.decision_view(&state)?;
+        if target_view.information_set != information_set {
+            return Ok(None);
+        }
+        if !probability.is_finite() || probability <= 0.0 || probability > 1.0 + 1e-9 {
+            return Err(CfrTraversalError::InvalidAverageStrategyInclusionProbability);
+        }
+        Ok(Some(probability.min(1.0)))
+    }
+
 }
 
 
@@ -677,11 +796,10 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                 .map_err(|_| CfrTraversalError::InvalidGameState)?
             && root.betting.players().len() >= 3
             && root.betting.current_player().is_some()
-            && root.betting.current_player() != Some(traverser)
             && root.deal.board().len() >= 3
         {
-            return exact_traversal_inclusion_probability(
-                self, root, traverser, information_set, store, true,
+            return self.exact_postflop_history_inclusion_probability(
+                root, information_set, traverser, store,
             );
         }
 
@@ -694,8 +812,8 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             && root.betting.current_player().is_some()
             && root.deal.board().len() >= 3
         {
-            return exact_traversal_inclusion_probability(
-                self, root, traverser, information_set, store, true,
+            return self.exact_postflop_history_inclusion_probability(
+                root, information_set, traverser, store,
             );
         }
 
@@ -3716,6 +3834,75 @@ mod tests {
         ).unwrap().expect("exact multiway joint inclusion probability");
         assert!((actual - 0.25).abs() < 1e-12,
             "joint inclusion probability {actual}, expected 0.25");
+    }
+
+    #[test]
+    fn three_player_postflop_multiway_inclusion_supports_traverser_root_actor() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 3;
+        let (game, mut root) =
+            NlheMccfrGame::new(config, 1, &[], MultiwayExactBuckets).unwrap();
+
+        for draw in [0.0, 0.0, 0.0, 0.0, 0.0, 0.0] {
+            root = game.sample_chance(&root, draw).unwrap().0;
+        }
+        for _ in 0..6 {
+            if root.betting.is_complete() { break; }
+            let view = game.decision_view(&root).unwrap();
+            let action = view.actions().iter()
+                .position(|action| *action == PlayerAction::Call)
+                .or_else(|| view.actions().iter()
+                    .position(|action| *action == PlayerAction::Check))
+                .expect("three-way preflop call/check action");
+            root = game.apply_action(&root, action).unwrap();
+        }
+        assert!(root.betting.is_complete());
+        while root.deal.board().len() < 3 {
+            root = game.sample_chance(&root, 0.0).unwrap().0;
+        }
+        assert_eq!(root.betting.current_player(), Some(2));
+
+        // Player 2 (the traverser) bets, player 0 samples a raise, and
+        // player 1 samples a fold. The target is player 2's next decision.
+        let traverser_view = game.decision_view(&root).unwrap();
+        let bet = traverser_view.actions().iter()
+            .position(|action| matches!(action, PlayerAction::BetTo(_))).unwrap();
+        let after_bet = game.apply_action(&root, bet).unwrap();
+
+        let opponent_first = game.decision_view(&after_bet).unwrap();
+        assert_eq!(opponent_first.player, 0);
+        let raise = opponent_first.actions().iter()
+            .position(|action| matches!(action, PlayerAction::RaiseTo(_))).unwrap();
+        let after_raise = game.apply_action(&after_bet, raise).unwrap();
+
+        let opponent_second = game.decision_view(&after_raise).unwrap();
+        assert_eq!(opponent_second.player, 1);
+        let fold = opponent_second.actions().iter()
+            .position(|action| *action == PlayerAction::Fold).unwrap();
+        let after_fold = game.apply_action(&after_raise, fold).unwrap();
+        let target = game.decision_view(&after_fold).unwrap();
+        assert_eq!(target.player, 2);
+
+        let mut store = InformationSetStore::new();
+        let call = opponent_first.actions().iter()
+            .position(|action| *action == PlayerAction::Call).unwrap();
+        let mut first_policy = vec![0.0; opponent_first.action_count()];
+        first_policy[call] = 3.0;
+        first_policy[raise] = 2.0;
+        store.add_regret_deltas(opponent_first.information_set, &first_policy).unwrap();
+
+        let call = opponent_second.actions().iter()
+            .position(|action| *action == PlayerAction::Call).unwrap();
+        let mut second_policy = vec![0.0; opponent_second.action_count()];
+        second_policy[fold] = 3.0;
+        second_policy[call] = 7.0;
+        store.add_regret_deltas(opponent_second.information_set, &second_policy).unwrap();
+
+        let actual = game.average_strategy_inclusion_probability_with_store(
+            &root, target.information_set, 2, &store,
+        ).unwrap().unwrap();
+        assert!((actual - 0.12).abs() < 1e-12,
+            "multiway traverser-root inclusion {actual}, expected 0.12");
     }
 
     /// Real three-player NLHE traversal used to validate the multiway
