@@ -46,7 +46,7 @@ pub fn calculate_side_pots(
     levels.sort_by(f64::total_cmp);
     levels.dedup_by(|left, right| *left == *right);
 
-    let mut pots = Vec::with_capacity(levels.len());
+    let mut pots: Vec<SidePot> = Vec::with_capacity(levels.len());
     let mut previous_level = 0.0;
 
     for level in levels {
