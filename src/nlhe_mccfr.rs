@@ -1122,9 +1122,18 @@ pub fn apply_policy_action(
     let live_actions = betting.legal_actions()
         .map_err(|_| NlhePolicyError::StaleDecisionView)?;
     if betting.current_player() != Some(view.player)
-        || live_actions.as_slice() != view.actions()
+        || view.actions().get(..live_actions.len()) != Some(live_actions.as_slice())
     {
         return Err(NlhePolicyError::StaleDecisionView);
+    }
+    // Postflop views may append abstracted pot-fraction sizes after the
+    // simulator's representative base actions. Revalidate every extra size
+    // against the live betting state rather than rejecting the richer view.
+    for action in view.actions().iter().skip(live_actions.len()) {
+        let mut probe = betting.clone();
+        if probe.apply_action(view.player, *action).is_err() {
+            return Err(NlhePolicyError::StaleDecisionView);
+        }
     }
 
     let selected = select_policy_action(policy, sample)?;
