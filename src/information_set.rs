@@ -288,17 +288,6 @@ impl InformationSetStore {
         Ok(())
     }
 
-    /// Apply one DCFR discount pass to every information set before a new
-    /// solver iteration.
-    pub fn discount_dcfr(&mut self, positive: f64, negative: f64, average: f64)
-        -> Result<(), InformationSetError>
-    {
-        for node in self.nodes.values_mut() {
-            node.discount_dcfr(positive, negative, average)?;
-        }
-        Ok(())
-    }
-
     pub fn update_regrets(
         &mut self,
         key: InformationSetKey,

@@ -486,26 +486,6 @@ pub struct LazyMccfrIterationStats {
     pub sampled_utilities: Vec<Vec<f64>>,
 }
 
-/// Discounted CFR parameters. Common DCFR setting: alpha=1.5, beta=0, gamma=2.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DcfrConfig { alpha: f64, beta: f64, gamma: f64 }
-
-impl DcfrConfig {
-    pub fn new(alpha: f64, beta: f64, gamma: f64) -> Option<Self> {
-        if [alpha, beta, gamma].iter().any(|value| !value.is_finite() || *value < 0.0) {
-            return None;
-        }
-        Some(Self { alpha, beta, gamma })
-    }
-
-    fn factors(self, iteration: u64) -> (f64, f64, f64) {
-        let t = iteration.max(1) as f64;
-        (1.0 / (1.0 + t.powf(-self.alpha)),
-         1.0 / (1.0 + t.powf(-self.beta)),
-         (t / (t + 1.0)).powf(self.gamma))
-    }
-}
-
 /// Iterative multi-player external-sampling MCCFR over a lazy game adapter.
 pub struct LazyMccfrSolver<G: LazyMccfrGame> {
     game: G,
@@ -530,16 +510,6 @@ impl<G: LazyMccfrGame> LazyMccfrSolver<G> {
     pub fn store(&self) -> &InformationSetStore { &self.store }
     pub fn game(&self) -> &G { &self.game }
     pub fn root(&self) -> &G::State { &self.root }
-
-    /// Run one DCFR iteration; step() remains the vanilla MCCFR baseline.
-    pub fn step_with_dcfr(&mut self, config: DcfrConfig)
-        -> Result<LazyMccfrIterationStats, CfrTraversalError>
-    {
-        let (positive, negative, average) = config.factors(self.iteration + 1);
-        self.store.discount_dcfr(positive, negative, average)
-            .map_err(CfrTraversalError::InformationSet)?;
-        self.step()
-    }
 
     pub fn step(&mut self) -> Result<LazyMccfrIterationStats, CfrTraversalError> {
         let mut visited_states = 0;
@@ -588,22 +558,6 @@ mod tests {
     use crate::cfr_traversal::CfrGameNode;
     use crate::mccfr::accumulate_full_average;
     use std::cell::Cell;
-
-    #[test]
-    fn dcfr_config_and_lazy_solver_are_available_without_changing_vanilla_mode() {
-        let config = DcfrConfig::new(1.5, 0.0, 2.0).unwrap();
-        let (positive, negative, average) = config.factors(1);
-        assert!((positive - 0.5).abs() < 1e-12);
-        assert!((negative - 0.5).abs() < 1e-12);
-        assert!((average - 0.25).abs() < 1e-12);
-        assert!(DcfrConfig::new(-1.0, 0.0, 2.0).is_none());
-        assert!(DcfrConfig::new(f64::NAN, 0.0, 2.0).is_none());
-
-        let game = TinyLazyGame { transitions: Cell::new(0) };
-        let mut solver = LazyMccfrSolver::new(game, 0, 2, 17).unwrap();
-        let stats = solver.step_with_dcfr(config).unwrap();
-        assert_eq!(stats.iteration, 1);
-    }
 
     struct TinyLazyGame {
         transitions: Cell<u64>,
