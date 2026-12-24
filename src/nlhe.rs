@@ -226,7 +226,12 @@ impl NlheDeck {
             return Err(NlheDeckError::InvalidDraw);
         }
         if self.remaining == 0 { return Err(NlheDeckError::DeckExhausted); }
-        let target = (draw * self.remaining as f64) as usize;
+        // Floating-point multiplication can round the largest value below 1.0
+        // up to `remaining`, which is outside the valid ordinal range. Clamp the
+        // rounded endpoint to the final available card; this only corrects that
+        // representation boundary and preserves the intended half-open interval.
+        let target = ((draw * self.remaining as f64) as usize)
+            .min(self.remaining as usize - 1);
         let mut ordinal = 0usize;
         for id in 0..52 {
             if self.unavailable[id] { continue; }
@@ -641,6 +646,24 @@ mod tests {
             drawn.push(card);
         }
         assert_eq!(deck.remaining_count(), 44);
+    }
+
+    #[test]
+    fn lazy_deck_accepts_largest_valid_uniform_draw_for_every_remaining_count() {
+        let mut deck = NlheDeck::new(&[]).unwrap();
+        let largest_draw_below_one = f64::from_bits(1.0_f64.to_bits() - 1);
+        let mut drawn = Vec::new();
+
+        while deck.remaining_count() > 0 {
+            let (card, probability) = deck.draw_uniform(largest_draw_below_one).unwrap();
+            assert!(!drawn.contains(&card));
+            assert!((probability - 1.0 / (52 - drawn.len()) as f64).abs() < 1e-12);
+            drawn.push(card);
+        }
+
+        assert_eq!(drawn.len(), 52);
+        assert_eq!(deck.remaining_count(), 0);
+        assert_eq!(deck.draw_uniform(largest_draw_below_one), Err(NlheDeckError::DeckExhausted));
     }
 
     #[test]
