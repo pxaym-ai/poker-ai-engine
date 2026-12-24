@@ -211,6 +211,22 @@ impl CfrNode {
         }
         Ok(())
     }
+
+    /// Apply Discounted CFR's sign-dependent regret discount and average-policy
+    /// discount. Factors must be finite and in [0, 1].
+    pub fn discount_dcfr(&mut self, positive: f64, negative: f64, average: f64) -> Result<(), CfrError> {
+        let factors = [positive, negative, average];
+        if factors.iter().any(|factor| !factor.is_finite() || !(0.0..=1.0).contains(factor)) {
+            return Err(CfrError::InvalidIterationWeight);
+        }
+        for regret in &mut self.regret_sum {
+            *regret *= if *regret > 0.0 { positive } else { negative };
+        }
+        for weight in &mut self.strategy_sum {
+            *weight *= average;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -266,6 +282,17 @@ mod tests {
             node.accumulate_strategy_distribution(&[0.5, 0.5], f64::INFINITY),
             Err(CfrError::InvalidIterationWeight)
         );
+    }
+
+    #[test]
+    fn dcfr_discounts_positive_and_negative_regrets_separately() {
+        let mut node = CfrNode::new(2).unwrap();
+        node.add_regret_deltas_unclamped(&[4.0, -2.0]).unwrap();
+        node.accumulate_strategy_distribution(&[0.25, 0.75], 4.0).unwrap();
+        node.discount_dcfr(0.5, 0.25, 0.75).unwrap();
+        assert_eq!(node.regret_sum(), &[2.0, -0.5]);
+        assert_eq!(node.strategy_sum(), &[0.75, 2.25]);
+        assert_eq!(node.discount_dcfr(1.1, 0.5, 0.5), Err(CfrError::InvalidIterationWeight));
     }
 
     #[test]
