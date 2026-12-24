@@ -34,3 +34,16 @@ jobs:
         uses: Swatinem/rust-cache@v2
       - name: Run rank/suit postflop average-policy test
         run: cargo test --all-targets heads_up_preflop_root_training_with_rank_suit_abstraction_accumulates_postflop_average_policy
+
+  heads-up-opponent-profile-diagnostic:
+    name: Evaluate trained strategy against opponent profiles
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+      - name: Run ignored opponent-profile diagnostic
+        run: cargo test --all-targets benchmark_heads_up_100bb_strategy_revisit_rate -- --ignored --exact --nocapture
