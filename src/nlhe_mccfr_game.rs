@@ -24,6 +24,10 @@ use crate::card::Card;
 use crate::showdown::{settle_fold, settle_showdown};
 use crate::street::Street;
 
+/// Standard postflop bet/raise sizes used by the MCCFR action abstraction.
+/// Keeping this ladder centralized makes training and live policy adapters agree.
+pub const POSTFLOP_POT_FRACTIONS: [f64; 6] = [0.25, 0.33, 0.50, 0.75, 1.00, 1.50];
+
 
 /// Probability of one specified pair of unordered hole-card hands assigned
 /// to two specified players under sequential four-card dealing.
@@ -207,13 +211,13 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
                 betting, &self.abstraction, &mut interner,
             )
         } else {
-            // A compact but materially richer postflop action abstraction:
-            // 33%, 50%, 75%, 100%, and 150% pot, in addition to min/all-in.
+            // Use one centralized standard sizing ladder for every postflop
+            // MCCFR decision, in addition to legal minimum and all-in actions.
             observation.abstracted_decision_view_with_pot_fractions_with_interner(
                 betting,
                 &self.abstraction,
                 &mut interner,
-                &[0.33, 0.5, 0.75, 1.0, 1.5],
+                &POSTFLOP_POT_FRACTIONS,
             )
         }).map_err(|_| CfrTraversalError::InvalidGameState)
     }
