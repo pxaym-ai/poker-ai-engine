@@ -3642,12 +3642,12 @@ mod tests {
         let check_response = game.decision_view(&after_check).unwrap();
         let bet_response = game.decision_view(&after_bet).unwrap();
 
-        // On check: [check, bet, all-in]. Facing a bet: [fold, call,
-        // raise, all-in]. The test abstraction uses three stable categories:
-        // passive, aggressive, all-in. Call is intentionally omitted so
-        // every retained response remains a real next decision for player 1.
-        assert_eq!(check_response.action_count(), 3);
-        assert_eq!(bet_response.action_count(), 4);
+        // The production postflop view now includes additional pot-fraction
+        // sizes. This traversal deliberately maps a stable three-action
+        // subset per sibling branch, so assert the mapped indices remain
+        // available rather than pinning the full production action count.
+        assert!(check_response.action_count() >= 3);
+        assert!(bet_response.action_count() >= 4);
         assert_eq!(check_response.actions()[0], PlayerAction::Check);
         assert!(matches!(check_response.actions()[1], PlayerAction::BetTo(_)));
         assert_eq!(check_response.actions()[2], PlayerAction::AllIn);
@@ -4045,13 +4045,15 @@ mod tests {
 
         let opponent = game.decision_view(&root).unwrap();
         let mut store = InformationSetStore::new();
-        let opponent_regrets = (0..opponent.action_count())
-            .map(|index| (index + 1) as f64)
-            .collect::<Vec<_>>();
-        store.add_regret_deltas(opponent.information_set, &opponent_regrets).unwrap();
-
         let opponent_check = opponent.actions().iter()
             .position(|action| *action == PlayerAction::Check).unwrap();
+        // Force the sampled opponent branch through check. The test is about
+        // preserving traverser regret initialization when exact inclusion is
+        // unavailable, not about a seed-dependent draw from an expanded
+        // postflop action distribution.
+        let mut opponent_regrets = vec![0.0; opponent.action_count()];
+        opponent_regrets[opponent_check] = 1.0;
+        store.add_regret_deltas(opponent.information_set, &opponent_regrets).unwrap();
         let after_opponent = game.apply_action(&root, opponent_check).unwrap();
         let target = game.decision_view(&after_opponent).unwrap().information_set;
         assert_eq!(target.player, 0);
