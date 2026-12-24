@@ -148,6 +148,29 @@ impl NlhePlayerObservation {
         }
     }
 
+    /// Postflop decision view with an explicit, simulator-validated pot-fraction
+    /// action abstraction. The information set remains player-observation-only.
+    pub fn abstracted_decision_view_with_pot_fractions_with_interner<A: NlheInformationSetAbstraction>(
+        &self,
+        betting: &BettingRoundState,
+        abstraction: &A,
+        interner: &mut BettingHistoryInterner,
+        fractions: &[f64],
+    ) -> Result<NlheDecisionView, NlheObservationError> {
+        self.validate_betting_state(betting)?;
+        let actions = betting.legal_actions_with_pot_fractions(fractions)?;
+        if actions.is_empty() {
+            return Err(NlheObservationError::Betting(BettingRoundError::NoActionAvailable));
+        }
+        let information_set = self.information_set_key_with_interner(
+            abstraction.private_hand_bucket(self),
+            abstraction.public_state_bucket(self),
+            abstraction.betting_history_bucket(self),
+            interner,
+        );
+        Ok(NlheDecisionView { player: self.player, information_set, actions })
+    }
+
     pub fn abstracted_decision_view_with_interner<A: NlheInformationSetAbstraction>(
         &self,
         betting: &BettingRoundState,
