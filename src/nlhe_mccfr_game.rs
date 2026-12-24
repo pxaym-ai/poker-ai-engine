@@ -3634,6 +3634,11 @@ mod tests {
         assert_eq!(root.betting.current_player(), Some(1));
 
         let root_view = game.decision_view(&root).unwrap();
+        let quarter_pot_target = root.betting.pot_bb() * 0.25;
+        assert!(root_view.actions().iter().any(|action| matches!(
+            action,
+            PlayerAction::BetTo(amount) if (*amount - quarter_pot_target).abs() < 1e-8
+        )), "the production MCCFR view must expose the 25% pot sizing");
         let check_index = root_view.actions().iter()
             .position(|action| *action == PlayerAction::Check).unwrap();
         let bet_index = root_view.actions().iter()
