@@ -589,6 +589,22 @@ mod tests {
     use crate::mccfr::accumulate_full_average;
     use std::cell::Cell;
 
+    #[test]
+    fn dcfr_config_and_lazy_solver_are_available_without_changing_vanilla_mode() {
+        let config = DcfrConfig::new(1.5, 0.0, 2.0).unwrap();
+        let (positive, negative, average) = config.factors(1);
+        assert!((positive - 0.5).abs() < 1e-12);
+        assert!((negative - 0.5).abs() < 1e-12);
+        assert!((average - 0.25).abs() < 1e-12);
+        assert!(DcfrConfig::new(-1.0, 0.0, 2.0).is_none());
+        assert!(DcfrConfig::new(f64::NAN, 0.0, 2.0).is_none());
+
+        let game = TinyLazyGame { transitions: Cell::new(0) };
+        let mut solver = LazyMccfrSolver::new(game, 0, 2, 17).unwrap();
+        let stats = solver.step_with_dcfr(config).unwrap();
+        assert_eq!(stats.iteration, 1);
+    }
+
     struct TinyLazyGame {
         transitions: Cell<u64>,
     }
