@@ -202,9 +202,20 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
     ) -> Result<crate::nlhe_mccfr::NlheDecisionView, CfrTraversalError> {
         let mut interner = self.history_interner.lock()
             .map_err(|_| CfrTraversalError::InvalidGameState)?;
-        observation.abstracted_decision_view_with_interner(
-            betting, &self.abstraction, &mut interner,
-        ).map_err(|_| CfrTraversalError::InvalidGameState)
+        if observation.street() == Street::Preflop {
+            observation.abstracted_decision_view_with_interner(
+                betting, &self.abstraction, &mut interner,
+            )
+        } else {
+            // A compact but materially richer postflop action abstraction:
+            // 33%, 50%, 75%, 100%, and 150% pot, in addition to min/all-in.
+            observation.abstracted_decision_view_with_pot_fractions_with_interner(
+                betting,
+                &self.abstraction,
+                &mut interner,
+                &[0.33, 0.5, 0.75, 1.0, 1.5],
+            )
+        }.map_err(|_| CfrTraversalError::InvalidGameState)
     }
 
     fn draw_specific_card(
