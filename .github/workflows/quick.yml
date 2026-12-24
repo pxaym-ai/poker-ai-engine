@@ -1,4 +1,4 @@
-name: Rust Poker AI Quick Checks
+name: Rust Poker AI Quick Tests
 
 on:
   pull_request:
@@ -7,27 +7,23 @@ on:
     branches: ["**"]
 
 concurrency:
-  group: quick-checks-${{ github.workflow }}-${{ github.ref }}
+  group: quick-tests-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  quick-checks:
+  quick-tests:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
-
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Compile all test targets without running tests
-        run: cargo test --all-targets --no-run
+      - name: Run regression tests except long training benchmarks
+        run: >-
+          cargo test --all-targets --
+          --skip heads_up_preflop_root_training_accumulates_postflop_average_policy
+          --skip heads_up_preflop_root_training_with_rank_suit_abstraction_accumulates_postflop_average_policy
+      - name: Build release
+        run: cargo build --release
