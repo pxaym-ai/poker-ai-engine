@@ -1,13 +1,16 @@
-name: Rust Poker AI Tests
+name: Rust Poker AI Full Validation
 
 on:
-  push:
-    branches: ["main"]
-  pull_request:
-    branches: ["main"]
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * *"
+
+concurrency:
+  group: full-validation-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  test:
+  full-test:
     runs-on: ubuntu-latest
 
     steps:
@@ -16,8 +19,16 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
 
-      - name: Run tests
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run complete test suite
         run: cargo test --all-targets
 
       - name: Build release
