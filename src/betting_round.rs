@@ -245,6 +245,53 @@ impl BettingRoundState {
         Ok(actions)
     }
 
+    /// Extend the representative legal actions with deterministic pot-fraction
+    /// bet/raise sizes. Fractions are measured against the current pot for bets,
+    /// and against the pot after calling plus the call amount for raises.
+    /// Every candidate is validated by the same rules as apply_action().
+    pub fn legal_actions_with_pot_fractions(
+        &self,
+        fractions: &[f64],
+    ) -> Result<Vec<PlayerAction>, BettingRoundError> {
+        let mut actions = self.legal_actions()?;
+        let actor = self.current_player.ok_or(BettingRoundError::NoActionAvailable)?;
+        let player = self.players[actor];
+        let epsilon = self.chip_unit_bb * 1e-8;
+        let to_call = (self.current_bet_bb - player.committed_this_street_bb).max(0.0);
+
+        for fraction in fractions.iter().copied() {
+            if !fraction.is_finite() || fraction <= 0.0 {
+                continue;
+            }
+            let (target, candidate) = if to_call <= epsilon {
+                let target = player.committed_this_street_bb + self.pot_bb * fraction;
+                (target, PlayerAction::BetTo(target))
+            } else {
+                let raise_pot = self.pot_bb + 2.0 * to_call;
+                let target = self.current_bet_bb + raise_pot * fraction;
+                (target, PlayerAction::RaiseTo(target))
+            };
+            let units = target / self.chip_unit_bb;
+            if !units.is_finite() {
+                continue;
+            }
+            let rounded_target = units.round() * self.chip_unit_bb;
+            let candidate = match candidate {
+                PlayerAction::BetTo(_) => PlayerAction::BetTo(rounded_target),
+                PlayerAction::RaiseTo(_) => PlayerAction::RaiseTo(rounded_target),
+                other => other,
+            };
+            if actions.iter().any(|existing| same_action(*existing, candidate, epsilon)) {
+                continue;
+            }
+            let mut probe = self.clone();
+            if probe.apply_action(actor, candidate).is_ok() {
+                actions.push(candidate);
+            }
+        }
+        Ok(actions)
+    }
+
     pub fn apply_action(
         &mut self,
         actor: usize,
@@ -499,6 +546,36 @@ mod tests {
             BettingRoundState::new_with_chip_unit(players, 0, 0, 0.0, 0.0, 1.0, 0.01),
             Err(BettingRoundError::InvalidPlayerState)
         );
+    }
+
+    #[test]
+    fn postflop_pot_fraction_action_abstraction_exposes_legal_bet_sizes() {
+        let players = vec![player(100.0, 0.0, false, false), player(100.0, 0.0, false, false)];
+        let round = BettingRoundState::new(players, 0, 0, 6.0, 0.0, 1.0).unwrap();
+        let actions = round.legal_actions_with_pot_fractions(&[0.33, 0.5, 0.75, 1.0]).unwrap();
+        for target in [1.98, 3.0, 4.5, 6.0] {
+            assert!(actions.iter().any(|action| matches!(action, PlayerAction::BetTo(value) if (*value - target).abs() < 1e-8)),
+                "missing pot-fraction bet target {target}: {actions:?}");
+        }
+        assert!(actions.iter().all(|action| {
+            let mut probe = round.clone();
+            probe.apply_action(0, *action).is_ok()
+        }));
+    }
+
+    #[test]
+    fn postflop_pot_fraction_raise_sizes_use_pot_after_call_and_remain_legal() {
+        let players = vec![player(100.0, 0.0, false, false), player(98.0, 2.0, false, false)];
+        let round = BettingRoundState::new(players, 0, 0, 8.0, 2.0, 2.0).unwrap();
+        let actions = round.legal_actions_with_pot_fractions(&[0.5, 1.0]).unwrap();
+        for target in [7.0, 12.0] {
+            assert!(actions.iter().any(|action| matches!(action, PlayerAction::RaiseTo(value) if (*value - target).abs() < 1e-8)),
+                "missing pot-fraction raise target {target}: {actions:?}");
+        }
+        assert!(actions.iter().all(|action| {
+            let mut probe = round.clone();
+            probe.apply_action(0, *action).is_ok()
+        }));
     }
 
     #[test]
