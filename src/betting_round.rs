@@ -267,7 +267,7 @@ impl BettingRoundState {
                 let target = player.committed_this_street_bb + self.pot_bb * fraction;
                 (target, PlayerAction::BetTo(target))
             } else {
-                let raise_pot = self.pot_bb + 2.0 * to_call;
+                let raise_pot = self.pot_bb + to_call;
                 let target = self.current_bet_bb + raise_pot * fraction;
                 (target, PlayerAction::RaiseTo(target))
             };
