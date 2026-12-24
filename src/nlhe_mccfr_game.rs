@@ -5381,7 +5381,13 @@ mod tests {
             let game = solver.game();
             let mut state = solver.root_state().clone();
             let mut chance_rng = EvalRng::seeded(seed ^ 0xA11C_E5EED);
-            let mut action_rng = EvalRng::seeded(seed ^ 0x5EED_1234);
+            // Keep action randomness independent by seat. In a trained-vs-profile
+            // hand, the trained player's policy consumes a different number of
+            // draws than the profile baseline; a shared stream would therefore
+            // shift the opponent's random actions and break the paired design.
+            let mut action_rngs = std::array::from_fn(|player| {
+                EvalRng::seeded(seed ^ 0x5EED_1234 ^ ((player as u64) * 0x9E37_79B9))
+            });
             let mut covered = [0_u64; 4];
             let mut missing = [0_u64; 4];
             // Miss diagnostics: exact key, plus nearest-key matches after
@@ -5411,7 +5417,7 @@ mod tests {
                             match solver.average_policy_for_state(&state).unwrap() {
                                 Some(policy) => {
                                     covered[street_index] += 1;
-                                    let sample = action_rng.next_f64();
+                                    let sample = action_rngs[player].next_f64();
                                     let mut cumulative = 0.0_f64;
                                     let mut selected = None;
                                     let mut last_positive = None;
@@ -5452,7 +5458,7 @@ mod tests {
                                     for index in 0..4 {
                                         if relaxed[index] { miss_dimensions[street_index][index] += 1; }
                                     }
-                                    (action_rng.next_f64() * view.action_count() as f64)
+                                    (action_rngs[player].next_f64() * view.action_count() as f64)
                                         as usize % view.action_count()
                                 }
                             }
@@ -5460,8 +5466,8 @@ mod tests {
                             select_profile_action(
                                 view.actions(),
                                 opponent_style,
-                                action_rng.next_f64(),
-                                action_rng.next_f64(),
+                                action_rngs[player].next_f64(),
+                                action_rngs[player].next_f64(),
                             )
                         };
                         state = game.apply_action(&state, action_index).unwrap();
