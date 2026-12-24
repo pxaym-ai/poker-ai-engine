@@ -22,6 +22,20 @@ pub struct MeanConfidenceInterval {
 /// Two-sided 95% Student-t critical value using a Cornish-Fisher expansion.
 /// This avoids the severe under-coverage of a normal interval for small samples.
 fn student_t_critical_95(degrees_of_freedom: f64) -> f64 {
+    // Exact tabulated two-sided 95% critical values for df=1..=30.
+    const TABLE: [f64; 30] = [
+        12.706_205, 4.302_653, 3.182_446, 2.776_445, 2.570_582,
+        2.446_912, 2.364_624, 2.306_004, 2.262_157, 2.228_139,
+        2.200_985, 2.178_813, 2.160_369, 2.144_787, 2.131_450,
+        2.119_905, 2.109_816, 2.100_922, 2.093_024, 2.085_963,
+        2.079_614, 2.073_873, 2.068_658, 2.063_899, 2.059_539,
+        2.055_529, 2.051_831, 2.048_407, 2.045_230, 2.042_272,
+    ];
+    if degrees_of_freedom <= 30.0 {
+        return TABLE[degrees_of_freedom as usize - 1];
+    }
+
+    // Cornish-Fisher expansion is accurate in the large-df tail.
     let z = 1.959_963_984_540_054_f64;
     let z2 = z * z;
     let z3 = z2 * z;
