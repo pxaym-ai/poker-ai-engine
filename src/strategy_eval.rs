@@ -19,7 +19,21 @@ pub struct MeanConfidenceInterval {
     pub samples: usize,
 }
 
-/// Estimate a sample mean and a normal-approximation 95% confidence interval.
+/// Two-sided 95% Student-t critical value using a Cornish-Fisher expansion.
+/// This avoids the severe under-coverage of a normal interval for small samples.
+fn student_t_critical_95(degrees_of_freedom: f64) -> f64 {
+    let z = 1.959_963_984_540_054_f64;
+    let z2 = z * z;
+    let z3 = z2 * z;
+    let z5 = z3 * z2;
+    let z7 = z5 * z2;
+    let inverse_df = 1.0 / degrees_of_freedom;
+    z + (z3 + z) * inverse_df / 4.0
+        + (5.0 * z5 + 16.0 * z3 + 3.0 * z) * inverse_df.powi(2) / 96.0
+        + (3.0 * z7 + 19.0 * z5 + 17.0 * z3 - 15.0 * z) * inverse_df.powi(3) / 384.0
+}
+
+/// Estimate a sample mean and a two-sided 95% Student-t confidence interval.
 /// Requires at least two finite, independent observations.
 pub fn mean_and_ci(values: &[f64]) -> Result<MeanConfidenceInterval, EvaluationMetricError> {
     if values.len() < 2 {
@@ -29,12 +43,24 @@ pub fn mean_and_ci(values: &[f64]) -> Result<MeanConfidenceInterval, EvaluationM
         return Err(EvaluationMetricError::NonFiniteValue);
     }
 
+    // Welford's online algorithm avoids the avoidable overflow and loss of
+    // precision caused by summing large, similarly-sized observations first.
+    let mut mean = 0.0;
+    let mut sum_squared_deviations = 0.0;
+    for (index, value) in values.iter().copied().enumerate() {
+        let count_so_far = (index + 1) as f64;
+        let delta = value - mean;
+        mean += delta / count_so_far;
+        let delta_after_update = value - mean;
+        sum_squared_deviations += delta * delta_after_update;
+        if !mean.is_finite() || !sum_squared_deviations.is_finite() {
+            return Err(EvaluationMetricError::NonFiniteValue);
+        }
+    }
     let count = values.len() as f64;
-    let mean = values.iter().sum::<f64>() / count;
-    let sample_variance = values.iter()
-        .map(|value| (value - mean).powi(2))
-        .sum::<f64>() / (count - 1.0);
-    let half_width_95 = 1.96 * (sample_variance / count).sqrt();
+    let sample_variance = sum_squared_deviations / (count - 1.0);
+    let critical = student_t_critical_95(count - 1.0);
+    let half_width_95 = critical * (sample_variance / count).sqrt();
 
     if !mean.is_finite() || !half_width_95.is_finite() {
         return Err(EvaluationMetricError::NonFiniteValue);
@@ -105,8 +131,19 @@ mod tests {
     fn mean_and_ci_reports_sample_mean_and_uncertainty() {
         let estimate = mean_and_ci(&[1.0, 2.0, 3.0]).unwrap();
         assert!((estimate.mean - 2.0).abs() < 1e-12);
-        assert!((estimate.half_width_95 - 1.1316065276).abs() < 1e-8);
+        // df=2 Student-t critical value is about 4.303, not 1.96.
+        assert!((estimate.half_width_95 - 2.484).abs() < 0.002);
         assert_eq!(estimate.samples, 3);
+    }
+
+    #[test]
+    fn mean_and_ci_uses_student_t_critical_values_for_small_samples() {
+        let two = mean_and_ci(&[1.0, 3.0]).unwrap();
+        assert!((two.half_width_95 - 12.706_204_736).abs() < 0.01);
+
+        let many = mean_and_ci(&vec![1.0; 300]).unwrap();
+        assert!(many.half_width_95.abs() < 1e-12);
+        assert_eq!(many.samples, 300);
     }
 
     #[test]
