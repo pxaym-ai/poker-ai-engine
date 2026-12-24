@@ -5385,7 +5385,7 @@ mod tests {
             // hand, the trained player's policy consumes a different number of
             // draws than the profile baseline; a shared stream would therefore
             // shift the opponent's random actions and break the paired design.
-            let mut action_rngs = std::array::from_fn(|player| {
+            let mut action_rngs: [EvalRng; 2] = std::array::from_fn(|player| {
                 EvalRng::seeded(seed ^ 0x5EED_1234 ^ ((player as u64) * 0x9E37_79B9))
             });
             let mut covered = [0_u64; 4];
