@@ -552,8 +552,8 @@ mod tests {
     fn postflop_pot_fraction_action_abstraction_exposes_legal_bet_sizes() {
         let players = vec![player(100.0, 0.0, false, false), player(100.0, 0.0, false, false)];
         let round = BettingRoundState::new(players, 0, 0, 6.0, 0.0, 1.0).unwrap();
-        let actions = round.legal_actions_with_pot_fractions(&[0.33, 0.5, 0.75, 1.0]).unwrap();
-        for target in [1.98, 3.0, 4.5, 6.0] {
+        let actions = round.legal_actions_with_pot_fractions(&[0.25, 0.33, 0.5, 0.75, 1.0, 1.5]).unwrap();
+        for target in [1.5, 1.98, 3.0, 4.5, 6.0, 9.0] {
             assert!(actions.iter().any(|action| matches!(action, PlayerAction::BetTo(value) if (*value - target).abs() < 1e-8)),
                 "missing pot-fraction bet target {target}: {actions:?}");
         }
