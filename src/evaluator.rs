@@ -377,4 +377,34 @@ mod tests {
 
         assert_eq!(value.category, HandCategory::RoyalFlush);
     }
+    #[test]
+    fn exhaustive_five_card_category_frequencies_match_known_holdem_counts() {
+        let ranks = [
+            Rank::Two, Rank::Three, Rank::Four, Rank::Five, Rank::Six,
+            Rank::Seven, Rank::Eight, Rank::Nine, Rank::Ten, Rank::Jack,
+            Rank::Queen, Rank::King, Rank::Ace,
+        ];
+        let suits = [Suit::Clubs, Suit::Diamonds, Suit::Hearts, Suit::Spades];
+        let deck: Vec<Card> = suits.iter()
+            .flat_map(|suit| ranks.iter().map(move |rank| card(*rank, *suit)))
+            .collect();
+        let mut counts = [0_u64; 10];
+        for a in 0..48 {
+            for b in a + 1..49 {
+                for c in b + 1..50 {
+                    for d in c + 1..51 {
+                        for e in d + 1..52 {
+                            let value = evaluate(&[deck[a], deck[b], deck[c], deck[d], deck[e]]).unwrap();
+                            counts[value.category as usize] += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(counts, [
+            1_302_540, 1_098_240, 123_552, 54_912, 10_200,
+            5_108, 3_744, 624, 32, 4,
+        ]);
+    }
+
 }
