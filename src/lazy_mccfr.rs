@@ -486,6 +486,26 @@ pub struct LazyMccfrIterationStats {
     pub sampled_utilities: Vec<Vec<f64>>,
 }
 
+/// Discounted CFR parameters. Common DCFR setting: alpha=1.5, beta=0, gamma=2.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DcfrConfig { alpha: f64, beta: f64, gamma: f64 }
+
+impl DcfrConfig {
+    pub fn new(alpha: f64, beta: f64, gamma: f64) -> Option<Self> {
+        if [alpha, beta, gamma].iter().any(|value| !value.is_finite() || *value < 0.0) {
+            return None;
+        }
+        Some(Self { alpha, beta, gamma })
+    }
+
+    fn factors(self, iteration: u64) -> (f64, f64, f64) {
+        let t = iteration.max(1) as f64;
+        (1.0 / (1.0 + t.powf(-self.alpha)),
+         1.0 / (1.0 + t.powf(-self.beta)),
+         (t / (t + 1.0)).powf(self.gamma))
+    }
+}
+
 /// Iterative multi-player external-sampling MCCFR over a lazy game adapter.
 pub struct LazyMccfrSolver<G: LazyMccfrGame> {
     game: G,
@@ -510,6 +530,16 @@ impl<G: LazyMccfrGame> LazyMccfrSolver<G> {
     pub fn store(&self) -> &InformationSetStore { &self.store }
     pub fn game(&self) -> &G { &self.game }
     pub fn root(&self) -> &G::State { &self.root }
+
+    /// Run one DCFR iteration; step() remains the vanilla MCCFR baseline.
+    pub fn step_with_dcfr(&mut self, config: DcfrConfig)
+        -> Result<LazyMccfrIterationStats, CfrTraversalError>
+    {
+        let (positive, negative, average) = config.factors(self.iteration + 1);
+        self.store.discount_dcfr(positive, negative, average)
+            .map_err(CfrTraversalError::InformationSet)?;
+        self.step()
+    }
 
     pub fn step(&mut self) -> Result<LazyMccfrIterationStats, CfrTraversalError> {
         let mut visited_states = 0;
