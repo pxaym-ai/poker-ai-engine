@@ -5144,23 +5144,6 @@ mod tests {
     /// Collapse two position-swapped outcomes into one observation per seed.
     /// The two seats share the same deal seed and are therefore not assumed
     /// independent when estimating the pooled standard error.
-    fn pool_seat_swapped_differences(seat_zero: &[f64], seat_one: &[f64]) -> Vec<f64> {
-        assert_eq!(seat_zero.len(), seat_one.len(),
-            "seat-swapped samples must have matching seed counts");
-        seat_zero.iter().zip(seat_one)
-            .map(|(zero, one)| (zero + one) * 0.5)
-            .collect()
-    }
-
-    #[test]
-    fn seat_swapped_pooling_keeps_one_observation_per_seed() {
-        let pooled = pool_seat_swapped_differences(
-            &[2.0, 4.0, -2.0],
-            &[0.0, 2.0, 6.0],
-        );
-        assert_eq!(pooled, vec![1.0, 3.0, 2.0]);
-    }
-
     #[test]
     #[ignore]
     fn benchmark_heads_up_100bb_strategy_revisit_rate() {
@@ -5477,11 +5460,9 @@ mod tests {
         }
 
         fn mean_and_ci(values: &[f64]) -> (f64, f64) {
-            let mean = values.iter().sum::<f64>() / values.len() as f64;
-            let variance = values.iter().map(|value| (value - mean).powi(2)).sum::<f64>()
-                / (values.len().saturating_sub(1).max(1)) as f64;
-            let half_width = 1.96 * (variance / values.len() as f64).sqrt();
-            (mean, half_width)
+            let estimate = crate::strategy_eval::mean_and_ci(values)
+                .expect("benchmark must provide at least two finite independent samples");
+            (estimate.mean, estimate.half_width_95)
         }
 
         const EVALUATION_HANDS: u64 = 300;
@@ -5563,10 +5544,10 @@ mod tests {
             // Pool the paired, same-seed differences from both seat assignments.
             // This is the primary profile-adjusted estimate; the per-seat lines
             // above remain visible so positional asymmetry cannot be hidden.
-            let pooled_differences = pool_seat_swapped_differences(
+            let pooled_differences = crate::strategy_eval::pool_seat_swapped_differences(
                 &paired_differences[0],
                 &paired_differences[1],
-            );
+            ).expect("seat-swapped samples must be finite and paired");
             // Each seed contributes one observation: the mean of both seat
             // assignments. This preserves the paired design and avoids
             // treating correlated seat-swapped outcomes as 2N independent hands.
