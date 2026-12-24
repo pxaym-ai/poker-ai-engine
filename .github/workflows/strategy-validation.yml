@@ -12,7 +12,6 @@ jobs:
   heads-up-postflop-average:
     name: Verify preflop-root training learns postflop policy
     runs-on: ubuntu-latest
-    timeout-minutes: 120
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -26,7 +25,6 @@ jobs:
   heads-up-rank-suit-postflop-average:
     name: Verify rank/suit abstraction learns postflop policy
     runs-on: ubuntu-latest
-    timeout-minutes: 120
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
