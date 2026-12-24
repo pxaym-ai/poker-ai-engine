@@ -5533,6 +5533,33 @@ mod tests {
                     miss_dimensions[player],
                 );
             }
+
+            // Pool the paired, same-seed differences from both seat assignments.
+            // This is the primary profile-adjusted estimate; the per-seat lines
+            // above remain visible so positional asymmetry cannot be hidden.
+            let pooled_differences: Vec<f64> = paired_differences
+                .iter()
+                .flat_map(|seat| seat.iter().copied())
+                .collect();
+            let (pooled_delta, pooled_ci) = mean_and_ci(&pooled_differences);
+            let (seat_zero_delta, _) = mean_and_ci(&paired_differences[0]);
+            let (seat_one_delta, _) = mean_and_ci(&paired_differences[1]);
+            let positional_gap = (seat_zero_delta - seat_one_delta).abs();
+            let pooled_coverage = policy_covered.iter().flatten().sum::<u64>();
+            let pooled_missing = policy_missing.iter().flatten().sum::<u64>();
+            let pooled_queries = pooled_coverage + pooled_missing;
+            let pooled_coverage_pct = if pooled_queries == 0 {
+                0.0
+            } else {
+                pooled_coverage as f64 / pooled_queries as f64 * 100.0
+            };
+            assert_eq!(pooled_differences.len(), (EVALUATION_HANDS * 2) as usize);
+            assert!(pooled_delta.is_finite() && pooled_ci.is_finite());
+            assert!(positional_gap.is_finite());
+            println!(
+                "HU 100BB pooled paired evaluation, style={style_name}, paired_seat_swapped_hands={}, trained_minus_mirror_baseline={pooled_delta:.4} BB +/- {pooled_ci:.4}, positional_mean_gap={positional_gap:.4} BB, policy_coverage={pooled_coverage_pct:.2}% ({pooled_coverage}/{pooled_queries})",
+                pooled_differences.len(),
+            );
         }
     }
 
