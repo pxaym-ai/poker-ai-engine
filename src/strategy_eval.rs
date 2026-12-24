@@ -58,9 +58,13 @@ pub fn pool_seat_swapped_differences(
     if seat_zero.iter().chain(seat_one).any(|value| !value.is_finite()) {
         return Err(EvaluationMetricError::NonFiniteValue);
     }
-    Ok(seat_zero.iter().zip(seat_one)
+    let pooled: Vec<f64> = seat_zero.iter().zip(seat_one)
         .map(|(zero, one)| (zero + one) * 0.5)
-        .collect())
+        .collect();
+    if pooled.iter().any(|value| !value.is_finite()) {
+        return Err(EvaluationMetricError::NonFiniteValue);
+    }
+    Ok(pooled)
 }
 
 /// Local one-step deviation gap at a decision, in the units of action_values.
@@ -126,6 +130,10 @@ mod tests {
         );
         assert_eq!(
             pool_seat_swapped_differences(&[1.0], &[f64::INFINITY]),
+            Err(EvaluationMetricError::NonFiniteValue),
+        );
+        assert_eq!(
+            pool_seat_swapped_differences(&[f64::MAX], &[f64::MAX]),
             Err(EvaluationMetricError::NonFiniteValue),
         );
     }
