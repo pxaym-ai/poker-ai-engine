@@ -5141,6 +5141,26 @@ mod tests {
     /// Diagnostic only: measures information-set revisits and average-policy
     /// movement on the standard 100BB HU game. This is not a convergence proof
     /// or an exploitability measurement.
+    /// Collapse two position-swapped outcomes into one observation per seed.
+    /// The two seats share the same deal seed and are therefore not assumed
+    /// independent when estimating the pooled standard error.
+    fn pool_seat_swapped_differences(seat_zero: &[f64], seat_one: &[f64]) -> Vec<f64> {
+        assert_eq!(seat_zero.len(), seat_one.len(),
+            "seat-swapped samples must have matching seed counts");
+        seat_zero.iter().zip(seat_one)
+            .map(|(zero, one)| (zero + one) * 0.5)
+            .collect()
+    }
+
+    #[test]
+    fn seat_swapped_pooling_keeps_one_observation_per_seed() {
+        let pooled = pool_seat_swapped_differences(
+            &[2.0, 4.0, -2.0],
+            &[0.0, 2.0, 6.0],
+        );
+        assert_eq!(pooled, vec![1.0, 3.0, 2.0]);
+    }
+
     #[test]
     #[ignore]
     fn benchmark_heads_up_100bb_strategy_revisit_rate() {
@@ -5537,10 +5557,13 @@ mod tests {
             // Pool the paired, same-seed differences from both seat assignments.
             // This is the primary profile-adjusted estimate; the per-seat lines
             // above remain visible so positional asymmetry cannot be hidden.
-            let pooled_differences: Vec<f64> = paired_differences
-                .iter()
-                .flat_map(|seat| seat.iter().copied())
-                .collect();
+            let pooled_differences = pool_seat_swapped_differences(
+                &paired_differences[0],
+                &paired_differences[1],
+            );
+            // Each seed contributes one observation: the mean of both seat
+            // assignments. This preserves the paired design and avoids
+            // treating correlated seat-swapped outcomes as 2N independent hands.
             let (pooled_delta, pooled_ci) = mean_and_ci(&pooled_differences);
             let (seat_zero_delta, _) = mean_and_ci(&paired_differences[0]);
             let (seat_one_delta, _) = mean_and_ci(&paired_differences[1]);
@@ -5553,11 +5576,11 @@ mod tests {
             } else {
                 pooled_coverage as f64 / pooled_queries as f64 * 100.0
             };
-            assert_eq!(pooled_differences.len(), (EVALUATION_HANDS * 2) as usize);
+            assert_eq!(pooled_differences.len(), EVALUATION_HANDS as usize);
             assert!(pooled_delta.is_finite() && pooled_ci.is_finite());
             assert!(positional_gap.is_finite());
             println!(
-                "HU 100BB pooled paired evaluation, style={style_name}, paired_seat_swapped_hands={}, trained_minus_mirror_baseline={pooled_delta:.4} BB +/- {pooled_ci:.4}, positional_mean_gap={positional_gap:.4} BB, policy_coverage={pooled_coverage_pct:.2}% ({pooled_coverage}/{pooled_queries})",
+                "HU 100BB pooled paired evaluation, style={style_name}, independent_seed_pairs={}, trained_minus_mirror_baseline={pooled_delta:.4} BB +/- {pooled_ci:.4}, positional_mean_gap={positional_gap:.4} BB, policy_coverage={pooled_coverage_pct:.2}% ({pooled_coverage}/{pooled_queries})",
                 pooled_differences.len(),
             );
         }
