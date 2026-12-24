@@ -1,0 +1,38 @@
+name: Rust Poker AI Strategy Validation
+
+on:
+  pull_request:
+    branches: ["main"]
+
+concurrency:
+  group: strategy-validation-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  heads-up-postflop-average:
+    name: Verify preflop-root training learns postflop policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+      - name: Run heads-up postflop average-policy test
+        run: cargo test --all-targets heads_up_preflop_root_training_accumulates_postflop_average_policy
+
+  heads-up-rank-suit-postflop-average:
+    name: Verify rank/suit abstraction learns postflop policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+      - name: Run rank/suit postflop average-policy test
+        run: cargo test --all-targets heads_up_preflop_root_training_with_rank_suit_abstraction_accumulates_postflop_average_policy
