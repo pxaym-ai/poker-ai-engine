@@ -27,6 +27,7 @@ mod betting_round;
 mod hand_setup;
 mod hand_simulator;
 mod strategy_observation;
+mod strategy_eval;
 mod side_pot;
 mod showdown;
 
