@@ -1,0 +1,27 @@
+name: Rust Poker AI Quick Tests
+
+on:
+  pull_request:
+    branches: ["main"]
+
+concurrency:
+  group: quick-tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quick-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+      - name: Run regression tests except long training benchmarks
+        run: >-
+          cargo test --all-targets --
+          --skip heads_up_preflop_root_training_accumulates_postflop_average_policy
+          --skip heads_up_preflop_root_training_with_rank_suit_abstraction_accumulates_postflop_average_policy
+      - name: Build release
+        run: cargo build --release

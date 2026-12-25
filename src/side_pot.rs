@@ -16,6 +16,7 @@ pub struct SidePot {
 pub enum SidePotError {
     InvalidPlayerCount,
     InvalidContribution,
+    InvalidChipUnit,
     NoEligiblePlayerForPot,
 }
 
@@ -79,6 +80,75 @@ pub fn calculate_side_pots(
                 pots.push(SidePot {
                     amount_bb,
                     cap_bb: level,
+                    eligible_players,
+                });
+            }
+        }
+        previous_level = level;
+    }
+
+    Ok(pots)
+}
+
+/// Chip-grid-aware side-pot calculation for production NLHE settlement.
+/// Contributions that differ only by floating-point representation are first
+/// converted to integer chip units, preventing phantom side-pot layers.
+pub fn calculate_side_pots_with_chip_unit(
+    players: &[PublicPlayerState],
+    chip_unit_bb: f64,
+) -> Result<Vec<SidePot>, SidePotError> {
+    if !(2..=9).contains(&players.len()) {
+        return Err(SidePotError::InvalidPlayerCount);
+    }
+    if !chip_unit_bb.is_finite() || chip_unit_bb <= 0.0 {
+        return Err(SidePotError::InvalidChipUnit);
+    }
+
+    let mut contribution_units = Vec::with_capacity(players.len());
+    for player in players {
+        if !player.total_committed_bb.is_finite() || player.total_committed_bb < 0.0 {
+            return Err(SidePotError::InvalidContribution);
+        }
+        let units = player.total_committed_bb / chip_unit_bb;
+        if !units.is_finite()
+            || units >= u64::MAX as f64
+            || (units - units.round()).abs() > 1e-7_f64.max(units.abs() * 1e-10)
+        {
+            return Err(SidePotError::InvalidContribution);
+        }
+        contribution_units.push(units.round() as u64);
+    }
+
+    let mut levels = contribution_units.clone();
+    levels.sort_unstable();
+    levels.dedup();
+
+    let mut pots: Vec<SidePot> = Vec::with_capacity(levels.len());
+    let mut previous_level = 0_u64;
+    for level in levels.into_iter().filter(|level| *level > 0) {
+        let contributors: Vec<usize> = contribution_units.iter()
+            .enumerate()
+            .filter_map(|(index, units)| (*units >= level).then_some(index))
+            .collect();
+        let eligible_players: Vec<usize> = contributors.iter().copied()
+            .filter(|index| !players[*index].folded)
+            .collect();
+
+        let amount_units = (level - previous_level) as u128 * contributors.len() as u128;
+        let amount_bb = amount_units as f64 * chip_unit_bb;
+        if !amount_bb.is_finite() {
+            return Err(SidePotError::InvalidContribution);
+        }
+        if amount_units > 0 {
+            if eligible_players.is_empty() {
+                let Some(last_pot) = pots.last_mut() else {
+                    return Err(SidePotError::NoEligiblePlayerForPot);
+                };
+                last_pot.amount_bb += amount_bb;
+            } else {
+                pots.push(SidePot {
+                    amount_bb,
+                    cap_bb: level as f64 * chip_unit_bb,
                     eligible_players,
                 });
             }
@@ -177,6 +247,27 @@ mod tests {
 
     
     #[test]
+    fn chip_grid_merges_equal_contributions_with_different_float_representations() {
+        let players = [
+            player(0.1 + 0.2, false),
+            player(0.3, false),
+        ];
+        let pots = calculate_side_pots_with_chip_unit(&players, 0.1).unwrap();
+        assert_eq!(pots.len(), 1);
+        assert!((pots[0].amount_bb - 0.6).abs() < 1e-12);
+        assert_eq!(pots[0].eligible_players, vec![0, 1]);
+    }
+
+    #[test]
+    fn rejects_chip_unit_counts_at_the_u64_exclusive_limit() {
+        let players = [player(u64::MAX as f64, false), player(0.0, false)];
+        assert_eq!(
+            calculate_side_pots_with_chip_unit(&players, 1.0),
+            Err(SidePotError::InvalidContribution)
+        );
+    }
+
+    #[test]
     fn preserves_tiny_positive_contributions() {
         let players = [player(1e-10, false), player(1e-10, false)];
         let pots = calculate_side_pots(&players).unwrap();
@@ -224,4 +315,109 @@ mod tests {
         assert_eq!(pots[0].eligible_players.len(), 9);
         assert_eq!(pots[8].eligible_players, vec![0]);
     }
+
+    #[test]
+    fn chip_grid_side_pots_match_exact_layer_calculation_across_randomized_hands() {
+        for seed in 1_u64..=2048 {
+            let count = 2 + (seed as usize % 8);
+            let mut state = seed ^ 0xA24BAED4963EE407;
+            let mut next = || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state
+            };
+            let mut players = Vec::with_capacity(count);
+            players.push(player(1.0 + (next() % 100) as f64 * 0.25, false));
+            for _ in 1..count {
+                players.push(player((next() % 101) as f64 * 0.25, next() % 4 == 0));
+            }
+
+            let expected = calculate_side_pots(&players).unwrap();
+            let actual = calculate_side_pots_with_chip_unit(&players, 0.25).unwrap();
+            assert_eq!(actual.len(), expected.len(), "pot count at seed {seed}");
+            for (a, e) in actual.iter().zip(expected.iter()) {
+                assert!((a.amount_bb - e.amount_bb).abs() < EPSILON, "pot amount at seed {seed}");
+                assert!((a.cap_bb - e.cap_bb).abs() < EPSILON, "pot cap at seed {seed}");
+                assert_eq!(a.eligible_players, e.eligible_players, "eligible set at seed {seed}");
+            }
+        }
+    }
+
+    #[test]
+    fn randomized_side_pots_match_independent_layer_oracle() {
+        // The oracle computes each contribution band from scratch, rather
+        // than calling calculate_side_pots or sharing its contributor loop.
+        for seed in 1_u64..=2048 {
+            let count = 2 + (seed as usize % 8);
+            let mut state = seed ^ 0xD1B54A32D192ED03;
+            let mut next = || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state
+            };
+            let mut inputs = Vec::with_capacity(count);
+            // Keep at least one live contributor so every non-zero layer has
+            // an eligible recipient or is valid dead money above that layer.
+            inputs.push(player(1.0 + (next() % 100) as f64 * 0.25, false));
+            for _ in 1..count {
+                let units = next() % 101;
+                let folded = next() % 4 == 0;
+                inputs.push(player(units as f64 * 0.25, folded));
+            }
+
+            let actual = calculate_side_pots(&inputs).unwrap();
+            let mut caps: Vec<f64> = inputs.iter()
+                .map(|p| p.total_committed_bb)
+                .filter(|v| *v > 0.0)
+                .collect();
+            caps.sort_by(f64::total_cmp);
+            caps.dedup_by(|a, b| *a == *b);
+
+            // Independent oracle: derive each band's amount by summing
+            // per-seat overlap with that band; derive eligibility at its cap.
+            let mut expected: Vec<SidePot> = Vec::new();
+            let mut lower = 0.0;
+            for cap in caps {
+                let amount: f64 = inputs.iter()
+                    .map(|p| (p.total_committed_bb.min(cap) - lower).max(0.0))
+                    .sum();
+                let eligible: Vec<usize> = inputs.iter().enumerate()
+                    .filter_map(|(i, p)| {
+                        (p.total_committed_bb >= cap && !p.folded).then_some(i)
+                    })
+                    .collect();
+                if amount > 0.0 {
+                    if eligible.is_empty() {
+                        if let Some(previous) = expected.last_mut() {
+                            previous.amount_bb += amount;
+                        } else {
+                            assert_eq!(calculate_side_pots(&inputs).unwrap().len(), 0);
+                        }
+                    } else {
+                        expected.push(SidePot {
+                            amount_bb: amount,
+                            cap_bb: cap,
+                            eligible_players: eligible,
+                        });
+                    }
+                }
+                lower = cap;
+            }
+
+            assert_eq!(actual.len(), expected.len(), "pot count mismatch at seed {seed}");
+            for (actual_pot, expected_pot) in actual.iter().zip(expected.iter()) {
+                assert!((actual_pot.amount_bb - expected_pot.amount_bb).abs() < EPSILON,
+                    "pot amount mismatch at seed {seed}");
+                assert_eq!(actual_pot.eligible_players, expected_pot.eligible_players,
+                    "eligible set mismatch at seed {seed}");
+            }
+            let input_total: f64 = inputs.iter().map(|p| p.total_committed_bb).sum();
+            let output_total: f64 = actual.iter().map(|p| p.amount_bb).sum();
+            assert!((input_total - output_total).abs() < EPSILON,
+                "chip amount mismatch at seed {seed}");
+        }
+    }
+
 }

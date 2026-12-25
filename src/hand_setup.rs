@@ -1,11 +1,13 @@
 use crate::nlhe::{NlheConfig, NlheConfigError, PublicPlayerState};
 
-const EPSILON: f64 = 1e-9;
+const EPSILON: f64 = 1e-9; // Test-only comparison tolerance.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandSetupError {
     InvalidConfig(NlheConfigError),
     InvalidButton,
+    InvalidStackCount,
+    InvalidStack,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,26 +47,50 @@ pub fn initialize_hand(
     config: NlheConfig,
     button: usize,
 ) -> Result<InitializedHand, HandSetupError> {
+    // Validate table size before allocating a per-seat stack vector.
+    config.validate().map_err(HandSetupError::InvalidConfig)?;
+    let stacks = vec![config.starting_stack_bb; config.player_count];
+    initialize_hand_with_stacks(config, button, &stacks)
+}
+
+/// Initialize a hand with an individual starting stack for each seat.
+/// Stack values are validated before antes or blinds are posted.
+pub fn initialize_hand_with_stacks(
+    config: NlheConfig,
+    button: usize,
+    starting_stacks_bb: &[f64],
+) -> Result<InitializedHand, HandSetupError> {
     config.validate().map_err(HandSetupError::InvalidConfig)?;
     let count = config.player_count;
     if button >= count {
         return Err(HandSetupError::InvalidButton);
     }
+    if starting_stacks_bb.len() != count {
+        return Err(HandSetupError::InvalidStackCount);
+    }
+    if starting_stacks_bb.iter().any(|stack| {
+        if !stack.is_finite() || *stack <= 0.0 { return true; }
+        let units = *stack / config.chip_unit_bb;
+        !units.is_finite()
+            || (units - units.round()).abs() > 1e-7_f64.max(units.abs() * 1e-10)
+    }) {
+        return Err(HandSetupError::InvalidStack);
+    }
 
     let small_blind = if count == 2 { button } else { next_seat(button, count) };
     let big_blind = next_seat(small_blind, count);
 
-    let mut players = vec![
+    let mut players: Vec<PublicPlayerState> = starting_stacks_bb.iter().map(|stack| {
         PublicPlayerState {
-            stack_bb: config.starting_stack_bb,
+            stack_bb: *stack,
             committed_this_street_bb: 0.0,
             total_committed_bb: 0.0,
             folded: false,
             all_in: false,
-        };
-        count
-    ];
+        }
+    }).collect();
 
+    let epsilon = config.chip_unit_bb * 1e-8;
     let mut pot_bb = 0.0;
     // Antes contribute to the pot but are not street bets.
     if config.ante_bb > 0.0 {
@@ -73,7 +99,7 @@ pub fn initialize_hand(
             player.stack_bb -= paid;
             player.total_committed_bb += paid;
             pot_bb += paid;
-            player.all_in = player.stack_bb <= EPSILON;
+            player.all_in = player.stack_bb <= epsilon;
         }
     }
 
@@ -88,7 +114,7 @@ pub fn initialize_hand(
         player.committed_this_street_bb += paid;
         player.total_committed_bb += paid;
         pot_bb += paid;
-        player.all_in = player.stack_bb <= EPSILON;
+        player.all_in = player.stack_bb <= epsilon;
     }
 
     let current_bet_bb = players[small_blind]
@@ -175,6 +201,40 @@ mod tests {
         assert_eq!(hand.players[0].committed_this_street_bb, 0.5);
         assert_eq!(hand.players[1].committed_this_street_bb, 1.0);
         assert_eq!(hand.positions.preflop_first_to_act, Some(0));
+    }
+
+
+    #[test]
+    fn short_blinds_are_all_in_even_with_a_sub_nanobb_chip_unit() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.chip_unit_bb = 1e-10;
+        let hand = initialize_hand_with_stacks(config, 0, &[0.5, 1.0]).unwrap();
+        assert!(hand.players[0].all_in);
+        assert!(hand.players[1].all_in);
+        assert_eq!(hand.positions.preflop_first_to_act, None);
+        assert!((hand.pot_bb - 1.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn custom_starting_stacks_must_match_chip_unit() {
+        let config = NlheConfig::six_max_default();
+        let mut stacks = [100.0; 6];
+        stacks[3] = 99.999;
+        assert_eq!(
+            initialize_hand_with_stacks(config, 0, &stacks),
+            Err(HandSetupError::InvalidStack)
+        );
+    }
+
+    #[test]
+    fn rejects_unbounded_player_count_before_allocating_stacks() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = usize::MAX;
+        assert_eq!(
+            initialize_hand(config, 0),
+            Err(HandSetupError::InvalidConfig(NlheConfigError::InvalidPlayerCount))
+        );
     }
 
     #[test]

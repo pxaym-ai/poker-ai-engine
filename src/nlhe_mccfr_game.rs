@@ -24,6 +24,10 @@ use crate::card::Card;
 use crate::showdown::{settle_fold, settle_showdown};
 use crate::street::Street;
 
+/// Standard postflop bet/raise sizes used by the MCCFR action abstraction.
+/// Keeping this ladder centralized makes training and live policy adapters agree.
+pub const POSTFLOP_POT_FRACTIONS: [f64; 6] = [0.25, 0.33, 0.50, 0.75, 1.00, 1.50];
+
 
 /// Probability of one specified pair of unordered hole-card hands assigned
 /// to two specified players under sequential four-card dealing.
@@ -202,9 +206,20 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
     ) -> Result<crate::nlhe_mccfr::NlheDecisionView, CfrTraversalError> {
         let mut interner = self.history_interner.lock()
             .map_err(|_| CfrTraversalError::InvalidGameState)?;
-        observation.abstracted_decision_view_with_interner(
-            betting, &self.abstraction, &mut interner,
-        ).map_err(|_| CfrTraversalError::InvalidGameState)
+        (if observation.street() == Street::Preflop {
+            observation.abstracted_decision_view_with_interner(
+                betting, &self.abstraction, &mut interner,
+            )
+        } else {
+            // Use one centralized standard sizing ladder for every postflop
+            // MCCFR decision, in addition to legal minimum and all-in actions.
+            observation.abstracted_decision_view_with_pot_fractions_with_interner(
+                betting,
+                &self.abstraction,
+                &mut interner,
+                &POSTFLOP_POT_FRACTIONS,
+            )
+        }).map_err(|_| CfrTraversalError::InvalidGameState)
     }
 
     fn draw_specific_card(
@@ -576,11 +591,13 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                     let Some(traverser_hands) = self.abstraction.private_hand_combos_for_bucket(
                         information_set.private_hand_bucket,
                     ) else {
+                        #[cfg(test)] eprintln!("AVG_SKIP: private_hand_bucket_decode");
                         return Ok(None);
                     };
                     let Some(target_board) = exact_public_board_from_bucket(
                         information_set.public_state_bucket, information_set.street,
                     ) else {
+                        #[cfg(test)] eprintln!("AVG_SKIP: exact_public_board_decode");
                         return Ok(None);
                     };
                     traverser_hands.into_iter()
@@ -588,6 +605,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                         .collect()
                 } else {
                     let Some(preimages) = joint_postflop_preimages else {
+                        #[cfg(test)] eprintln!("AVG_SKIP: joint_preimages_unavailable");
                         return Ok(None);
                     };
                     preimages
@@ -623,6 +641,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                     preimages
                 };
             if available.len() < 8 {
+                #[cfg(test)] eprintln!("AVG_SKIP: insufficient_available_cards({})", available.len());
                 return Ok(None);
             }
 
@@ -630,6 +649,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             let Some(board_probability) =
                 exact_public_board_deal_probability(cards_after_hole, information_set.street)
             else {
+                #[cfg(test)] eprintln!("AVG_SKIP: board_probability_undefined");
                 return Ok(None);
             };
 
@@ -641,6 +661,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             let Some(unordered_assignment_probability) =
                 exact_hu_private_hand_assignment_probability(available.len())
             else {
+                #[cfg(test)] eprintln!("AVG_SKIP: private_assignment_probability_undefined");
                 return Ok(None);
             };
             let mut inclusion_probability = 0.0_f64;
@@ -800,6 +821,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             }
 
             if inclusion_probability <= 0.0 {
+                #[cfg(test)] eprintln!("AVG_SKIP: exact_union_probability_zero street={:?} history_events={}", information_set.street, target_history.len());
                 return Ok(None);
             }
             return Ok(Some(inclusion_probability));
@@ -3619,6 +3641,9 @@ mod tests {
         assert_eq!(root.betting.current_player(), Some(1));
 
         let root_view = game.decision_view(&root).unwrap();
+        // This small flop pot has a 1BB minimum bet, so 25% (0.5BB)
+        // is correctly filtered as illegal here. The sizing ladder itself
+        // is covered at a pot size where every configured fraction is legal.
         let check_index = root_view.actions().iter()
             .position(|action| *action == PlayerAction::Check).unwrap();
         let bet_index = root_view.actions().iter()
@@ -3631,12 +3656,12 @@ mod tests {
         let check_response = game.decision_view(&after_check).unwrap();
         let bet_response = game.decision_view(&after_bet).unwrap();
 
-        // On check: [check, bet, all-in]. Facing a bet: [fold, call,
-        // raise, all-in]. The test abstraction uses three stable categories:
-        // passive, aggressive, all-in. Call is intentionally omitted so
-        // every retained response remains a real next decision for player 1.
-        assert_eq!(check_response.action_count(), 3);
-        assert_eq!(bet_response.action_count(), 4);
+        // The production postflop view now includes additional pot-fraction
+        // sizes. This traversal deliberately maps a stable three-action
+        // subset per sibling branch, so assert the mapped indices remain
+        // available rather than pinning the full production action count.
+        assert!(check_response.action_count() >= 3);
+        assert!(bet_response.action_count() >= 4);
         assert_eq!(check_response.actions()[0], PlayerAction::Check);
         assert!(matches!(check_response.actions()[1], PlayerAction::BetTo(_)));
         assert_eq!(check_response.actions()[2], PlayerAction::AllIn);
@@ -4034,13 +4059,15 @@ mod tests {
 
         let opponent = game.decision_view(&root).unwrap();
         let mut store = InformationSetStore::new();
-        let opponent_regrets = (0..opponent.action_count())
-            .map(|index| (index + 1) as f64)
-            .collect::<Vec<_>>();
-        store.add_regret_deltas(opponent.information_set, &opponent_regrets).unwrap();
-
         let opponent_check = opponent.actions().iter()
             .position(|action| *action == PlayerAction::Check).unwrap();
+        // Force the sampled opponent branch through check. The test is about
+        // preserving traverser regret initialization when exact inclusion is
+        // unavailable, not about a seed-dependent draw from an expanded
+        // postflop action distribution.
+        let mut opponent_regrets = vec![0.0; opponent.action_count()];
+        opponent_regrets[opponent_check] = 1.0;
+        store.add_regret_deltas(opponent.information_set, &opponent_regrets).unwrap();
         let after_opponent = game.apply_action(&root, opponent_check).unwrap();
         let target = game.decision_view(&after_opponent).unwrap().information_set;
         assert_eq!(target.player, 0);
@@ -5096,6 +5123,37 @@ mod tests {
             + expected_rake).abs() < 1e-8);
     }
 
+    /// Short diagnostic for classifying average-policy omissions before the full benchmark.
+    #[test]
+    #[ignore]
+    fn diagnose_heads_up_average_strategy_skips() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.starting_stack_bb = 100.0;
+        config.ante_bb = 0.0;
+        config.rake_fraction = 0.03;
+        config.rake_cap_bb = None;
+        let mut solver = NlheHeadsUpSolver::new(
+            config, 0, &[],
+            crate::nlhe_mccfr::HeadsUpSuitIsomorphicAbstraction::new(ExactHeadsUpBuckets),
+            0x100_BB_50,
+        ).unwrap();
+        let mut skipped = [0_u64; 4];
+        let mut accumulated = [0_u64; 4];
+        for iteration in 1..=5 {
+            let stats = solver.step().unwrap();
+            for street in 0..4 {
+                skipped[street] += stats.average_strategy_skipped_by_street[street];
+                accumulated[street] += stats.average_strategy_accumulated_by_street[street];
+            }
+            println!("diagnostic iteration={iteration} skipped_by_street={:?} accumulated_by_street={:?}",
+                stats.average_strategy_skipped_by_street,
+                stats.average_strategy_accumulated_by_street);
+        }
+        println!("diagnostic totals skipped_by_street={skipped:?} accumulated_by_street={accumulated:?}");
+        assert!(accumulated.iter().sum::<u64>() > 0);
+    }
+
     /// Diagnostic only: this uses 169-class private hands and exact public-board
     /// keys to measure real 100BB HU traversal cost and average-policy coverage.
     /// It is not a strategy-quality benchmark or an exploitability measurement.
@@ -5141,6 +5199,9 @@ mod tests {
     /// Diagnostic only: measures information-set revisits and average-policy
     /// movement on the standard 100BB HU game. This is not a convergence proof
     /// or an exploitability measurement.
+    /// Collapse two position-swapped outcomes into one observation per seed.
+    /// The two seats share the same deal seed and are therefore not assumed
+    /// independent when estimating the pooled standard error.
     #[test]
     #[ignore]
     fn benchmark_heads_up_100bb_strategy_revisit_rate() {
@@ -5361,7 +5422,13 @@ mod tests {
             let game = solver.game();
             let mut state = solver.root_state().clone();
             let mut chance_rng = EvalRng::seeded(seed ^ 0xA11C_E5EED);
-            let mut action_rng = EvalRng::seeded(seed ^ 0x5EED_1234);
+            // Keep action randomness independent by seat. In a trained-vs-profile
+            // hand, the trained player's policy consumes a different number of
+            // draws than the profile baseline; a shared stream would therefore
+            // shift the opponent's random actions and break the paired design.
+            let mut action_rngs: [EvalRng; 2] = std::array::from_fn(|player| {
+                EvalRng::seeded(seed ^ 0x5EED_1234 ^ ((player as u64) * 0x9E37_79B9))
+            });
             let mut covered = [0_u64; 4];
             let mut missing = [0_u64; 4];
             // Miss diagnostics: exact key, plus nearest-key matches after
@@ -5391,7 +5458,7 @@ mod tests {
                             match solver.average_policy_for_state(&state).unwrap() {
                                 Some(policy) => {
                                     covered[street_index] += 1;
-                                    let sample = action_rng.next_f64();
+                                    let sample = action_rngs[player].next_f64();
                                     let mut cumulative = 0.0_f64;
                                     let mut selected = None;
                                     let mut last_positive = None;
@@ -5432,7 +5499,7 @@ mod tests {
                                     for index in 0..4 {
                                         if relaxed[index] { miss_dimensions[street_index][index] += 1; }
                                     }
-                                    (action_rng.next_f64() * view.action_count() as f64)
+                                    (action_rngs[player].next_f64() * view.action_count() as f64)
                                         as usize % view.action_count()
                                 }
                             }
@@ -5440,8 +5507,8 @@ mod tests {
                             select_profile_action(
                                 view.actions(),
                                 opponent_style,
-                                action_rng.next_f64(),
-                                action_rng.next_f64(),
+                                action_rngs[player].next_f64(),
+                                action_rngs[player].next_f64(),
                             )
                         };
                         state = game.apply_action(&state, action_index).unwrap();
@@ -5451,11 +5518,9 @@ mod tests {
         }
 
         fn mean_and_ci(values: &[f64]) -> (f64, f64) {
-            let mean = values.iter().sum::<f64>() / values.len() as f64;
-            let variance = values.iter().map(|value| (value - mean).powi(2)).sum::<f64>()
-                / (values.len().saturating_sub(1).max(1)) as f64;
-            let half_width = 1.96 * (variance / values.len() as f64).sqrt();
-            (mean, half_width)
+            let estimate = crate::strategy_eval::mean_and_ci(values)
+                .expect("benchmark must provide at least two finite independent samples");
+            (estimate.mean, estimate.half_width_95)
         }
 
         const EVALUATION_HANDS: u64 = 300;
@@ -5533,6 +5598,36 @@ mod tests {
                     miss_dimensions[player],
                 );
             }
+
+            // Pool the paired, same-seed differences from both seat assignments.
+            // This is the primary profile-adjusted estimate; the per-seat lines
+            // above remain visible so positional asymmetry cannot be hidden.
+            let pooled_differences = crate::strategy_eval::pool_seat_swapped_differences(
+                &paired_differences[0],
+                &paired_differences[1],
+            ).expect("seat-swapped samples must be finite and paired");
+            // Each seed contributes one observation: the mean of both seat
+            // assignments. This preserves the paired design and avoids
+            // treating correlated seat-swapped outcomes as 2N independent hands.
+            let (pooled_delta, pooled_ci) = mean_and_ci(&pooled_differences);
+            let (seat_zero_delta, _) = mean_and_ci(&paired_differences[0]);
+            let (seat_one_delta, _) = mean_and_ci(&paired_differences[1]);
+            let positional_gap = (seat_zero_delta - seat_one_delta).abs();
+            let pooled_coverage = policy_covered.iter().flatten().sum::<u64>();
+            let pooled_missing = policy_missing.iter().flatten().sum::<u64>();
+            let pooled_queries = pooled_coverage + pooled_missing;
+            let pooled_coverage_pct = if pooled_queries == 0 {
+                0.0
+            } else {
+                pooled_coverage as f64 / pooled_queries as f64 * 100.0
+            };
+            assert_eq!(pooled_differences.len(), EVALUATION_HANDS as usize);
+            assert!(pooled_delta.is_finite() && pooled_ci.is_finite());
+            assert!(positional_gap.is_finite());
+            println!(
+                "HU 100BB pooled paired evaluation, style={style_name}, independent_seed_pairs={}, trained_minus_mirror_baseline={pooled_delta:.4} BB +/- {pooled_ci:.4}, positional_mean_gap={positional_gap:.4} BB, policy_coverage={pooled_coverage_pct:.2}% ({pooled_coverage}/{pooled_queries})",
+                pooled_differences.len(),
+            );
         }
     }
 
