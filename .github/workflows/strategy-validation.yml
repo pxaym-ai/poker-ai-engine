@@ -45,5 +45,5 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
-      - name: Run ignored opponent-profile diagnostic
-        run: cargo test --all-targets benchmark_heads_up_100bb_strategy_revisit_rate -- --ignored --nocapture
+      - name: Diagnose average-strategy skips with a short training run
+        run: cargo test --all-targets diagnose_heads_up_average_strategy_skips -- --ignored --nocapture
