@@ -591,11 +591,13 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                     let Some(traverser_hands) = self.abstraction.private_hand_combos_for_bucket(
                         information_set.private_hand_bucket,
                     ) else {
+                        #[cfg(test)] eprintln!("AVG_SKIP: private_hand_bucket_decode");
                         return Ok(None);
                     };
                     let Some(target_board) = exact_public_board_from_bucket(
                         information_set.public_state_bucket, information_set.street,
                     ) else {
+                        #[cfg(test)] eprintln!("AVG_SKIP: exact_public_board_decode");
                         return Ok(None);
                     };
                     traverser_hands.into_iter()
@@ -603,6 +605,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                         .collect()
                 } else {
                     let Some(preimages) = joint_postflop_preimages else {
+                        #[cfg(test)] eprintln!("AVG_SKIP: joint_preimages_unavailable");
                         return Ok(None);
                     };
                     preimages
@@ -638,6 +641,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                     preimages
                 };
             if available.len() < 8 {
+                #[cfg(test)] eprintln!("AVG_SKIP: insufficient_available_cards({})", available.len());
                 return Ok(None);
             }
 
@@ -645,6 +649,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             let Some(board_probability) =
                 exact_public_board_deal_probability(cards_after_hole, information_set.street)
             else {
+                #[cfg(test)] eprintln!("AVG_SKIP: board_probability_undefined");
                 return Ok(None);
             };
 
@@ -656,6 +661,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             let Some(unordered_assignment_probability) =
                 exact_hu_private_hand_assignment_probability(available.len())
             else {
+                #[cfg(test)] eprintln!("AVG_SKIP: private_assignment_probability_undefined");
                 return Ok(None);
             };
             let mut inclusion_probability = 0.0_f64;
@@ -815,6 +821,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             }
 
             if inclusion_probability <= 0.0 {
+                #[cfg(test)] eprintln!("AVG_SKIP: exact_union_probability_zero street={:?} history_events={}", information_set.street, target_history.len());
                 return Ok(None);
             }
             return Ok(Some(inclusion_probability));
@@ -5114,6 +5121,37 @@ mod tests {
         }
         assert!((postflop_fold_utilities.iter().sum::<f64>()
             + expected_rake).abs() < 1e-8);
+    }
+
+    /// Short diagnostic for classifying average-policy omissions before the full benchmark.
+    #[test]
+    #[ignore]
+    fn diagnose_heads_up_average_strategy_skips() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.starting_stack_bb = 100.0;
+        config.ante_bb = 0.0;
+        config.rake_fraction = 0.03;
+        config.rake_cap_bb = None;
+        let mut solver = NlheHeadsUpSolver::new(
+            config, 0, &[],
+            crate::nlhe_mccfr::HeadsUpSuitIsomorphicAbstraction::new(ExactHeadsUpBuckets),
+            0x100_BB_50,
+        ).unwrap();
+        let mut skipped = [0_u64; 4];
+        let mut accumulated = [0_u64; 4];
+        for iteration in 1..=5 {
+            let stats = solver.step().unwrap();
+            for street in 0..4 {
+                skipped[street] += stats.average_strategy_skipped_by_street[street];
+                accumulated[street] += stats.average_strategy_accumulated_by_street[street];
+            }
+            println!("diagnostic iteration={iteration} skipped_by_street={:?} accumulated_by_street={:?}",
+                stats.average_strategy_skipped_by_street,
+                stats.average_strategy_accumulated_by_street);
+        }
+        println!("diagnostic totals skipped_by_street={skipped:?} accumulated_by_street={accumulated:?}");
+        assert!(accumulated.iter().sum::<u64>() > 0);
     }
 
     /// Diagnostic only: this uses 169-class private hands and exact public-board
