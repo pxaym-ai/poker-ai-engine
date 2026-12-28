@@ -665,6 +665,9 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                 return Ok(None);
             };
             let mut inclusion_probability = 0.0_f64;
+            // Diagnostic counters classify why a concrete replay fails to reach
+            // an information set that the sampled traversal actually visited.
+            #[cfg(test)] let mut replay_rejections = [0_u64; 7];
 
             // A bucket may represent multiple concrete joint hand/board
             // states. Sum each disjoint chance event exactly once.
@@ -697,6 +700,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                         state = self.draw_specific_card(&state, card)?;
                     }
 
+                    #[cfg(test)] { replay_rejections[0] += 1; }
                     let mut path_probability = 1.0_f64;
                     for event in &target_history {
                         while state.betting.is_complete()
@@ -707,6 +711,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
 
                         let actor = event.player as usize;
                         if actor >= 2 || state.betting.current_player() != Some(actor) {
+                            #[cfg(test)] { replay_rejections[1] += 1; }
                             path_probability = 0.0;
                             break;
                         }
@@ -742,6 +747,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                             }
                         });
                         let Some(action_index) = action_index else {
+                            #[cfg(test)] { replay_rejections[2] += 1; }
                             path_probability = 0.0;
                             break;
                         };
@@ -752,6 +758,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                             ).map_err(CfrTraversalError::InformationSet)?;
                             path_probability *= strategy[action_index];
                             if path_probability <= 0.0 {
+                                #[cfg(test)] { replay_rejections[3] += 1; }
                                 break;
                             }
                         }
@@ -770,6 +777,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                         let amount_to_bb =
                             state.betting.players()[actor].committed_this_street_bb;
                         if amount_to_bb.to_bits() != event.amount_to_bb_bits {
+                            #[cfg(test)] { replay_rejections[4] += 1; }
                             path_probability = 0.0;
                             break;
                         }
@@ -790,6 +798,11 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                         || state.deal.board().len() != target_board.len()
                         || state.betting.current_player() != Some(traverser)
                     {
+                        #[cfg(test)] {
+                            if path_probability > 0.0 {
+                                replay_rejections[5] += 1;
+                            }
+                        }
                         continue;
                     }
 
@@ -821,7 +834,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             }
 
             if inclusion_probability <= 0.0 {
-                #[cfg(test)] eprintln!("AVG_SKIP: exact_union_probability_zero street={:?} history_events={}", information_set.street, target_history.len());
+                #[cfg(test)] eprintln!("AVG_SKIP: exact_union_probability_zero street={:?} history_events={} replay_rejections={:?}", information_set.street, target_history.len(), replay_rejections);
                 return Ok(None);
             }
             return Ok(Some(inclusion_probability));
