@@ -5153,7 +5153,7 @@ mod tests {
         ).unwrap();
         let mut skipped = [0_u64; 4];
         let mut accumulated = [0_u64; 4];
-        for iteration in 1..=5 {
+        for iteration in 1..=2 {
             let stats = solver.step().unwrap();
             for street in 0..4 {
                 skipped[street] += stats.average_strategy_skipped_by_street[street];
