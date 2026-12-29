@@ -95,7 +95,7 @@ fn exact_public_board_deal_probability(cards_after_hole: usize, street: Street) 
 
 #[cfg(test)]
 mod replay_precision_tests {
-    use super::replay_amount_matches;
+    use super::{canonical_replay_amount, replay_amount_matches};
 
     #[test]
     fn replay_amount_comparison_accepts_float_noise_but_rejects_a_chip_difference() {
