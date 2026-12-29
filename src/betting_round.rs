@@ -140,6 +140,9 @@ impl BettingRoundState {
     }
 
     pub fn players(&self) -> &[PublicPlayerState] { &self.players }
+
+    /// Smallest legal transferable chip amount, expressed in big blinds.
+    pub fn chip_unit_bb(&self) -> f64 { self.chip_unit_bb }
     pub fn button(&self) -> usize { self.button }
     pub fn current_player(&self) -> Option<usize> { self.current_player }
     pub fn pot_bb(&self) -> f64 { self.pot_bb }
