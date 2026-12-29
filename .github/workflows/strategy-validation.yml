@@ -6,7 +6,7 @@ on:
 
 concurrency:
   group: strategy-validation-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   heads-up-postflop-average:
