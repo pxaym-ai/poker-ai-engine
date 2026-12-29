@@ -82,6 +82,18 @@ fn exact_public_board_deal_probability(cards_after_hole: usize, street: Street) 
     Some(probability)
 }
 
+#[cfg(test)]
+mod replay_precision_tests {
+    use super::replay_amount_matches;
+
+    #[test]
+    fn replay_amount_comparison_accepts_float_noise_but_rejects_a_chip_difference() {
+        assert!(replay_amount_matches(3.3000000000000003, 3.3, 0.01));
+        assert!(replay_amount_matches(2.4255, 2.4255, 0.01));
+        assert!(!replay_amount_matches(3.31, 3.30, 0.01));
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NlheMccfrInitError {
     HandSetup(HandSetupError),
@@ -1379,7 +1391,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                         if !replay_amount_matches(
                             amount_to_bb,
                             f64::from_bits(event.amount_to_bb_bits),
-                            state.betting.chip_unit_bb(),
+                            betting.chip_unit_bb(),
                         ) {
                             path_probability = 0.0;
                             break;
