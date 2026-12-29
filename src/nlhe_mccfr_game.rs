@@ -28,6 +28,17 @@ use crate::street::Street;
 /// Keeping this ladder centralized makes training and live policy adapters agree.
 pub const POSTFLOP_POT_FRACTIONS: [f64; 6] = [0.25, 0.33, 0.50, 0.75, 1.00, 1.50];
 
+/// Compare replayed commitments at the precision of the game's chip grid.
+/// This deliberately avoids requiring identical IEEE-754 bit patterns after
+/// equivalent sequences of floating-point additions.
+fn replay_amount_matches(actual: f64, expected: f64, chip_unit_bb: f64) -> bool {
+    if !actual.is_finite() || !expected.is_finite() || !chip_unit_bb.is_finite() {
+        return false;
+    }
+    let tolerance = (chip_unit_bb.abs() * 1e-7).max(expected.abs() * 1e-12);
+    (actual - expected).abs() <= tolerance
+}
+
 
 /// Probability of one specified pair of unordered hole-card hands assigned
 /// to two specified players under sequential four-card dealing.
@@ -776,7 +787,11 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                         };
                         let amount_to_bb =
                             state.betting.players()[actor].committed_this_street_bb;
-                        if amount_to_bb.to_bits() != event.amount_to_bb_bits {
+                        if !replay_amount_matches(
+                            amount_to_bb,
+                            f64::from_bits(event.amount_to_bb_bits),
+                            state.betting.chip_unit_bb(),
+                        ) {
                             #[cfg(test)] { replay_rejections[4] += 1; }
                             path_probability = 0.0;
                             break;
@@ -1049,8 +1064,11 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                                 }
                             }
                             state = self.apply_action(&state, action_index)?;
-                            if state.betting.players()[actor].committed_this_street_bb.to_bits()
-                                != event.amount_to_bb_bits
+                            if !replay_amount_matches(
+                                state.betting.players()[actor].committed_this_street_bb,
+                                f64::from_bits(event.amount_to_bb_bits),
+                                state.betting.chip_unit_bb(),
+                            )
                             {
                                 path_valid = false;
                                 break;
@@ -1358,7 +1376,11 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                             _ => return Err(CfrTraversalError::InvalidGameState),
                         };
                         let amount_to_bb = betting.players()[actor].committed_this_street_bb;
-                        if amount_to_bb.to_bits() != event.amount_to_bb_bits {
+                        if !replay_amount_matches(
+                            amount_to_bb,
+                            f64::from_bits(event.amount_to_bb_bits),
+                            state.betting.chip_unit_bb(),
+                        ) {
                             path_probability = 0.0;
                             break;
                         }
