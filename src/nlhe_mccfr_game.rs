@@ -39,6 +39,17 @@ fn replay_amount_matches(actual: f64, expected: f64, chip_unit_bb: f64) -> bool 
     (actual - expected).abs() <= tolerance
 }
 
+/// Preserve the amount recorded in the original history after validating the
+/// replayed commitment. Betting-history identity is bit-exact, so storing a
+/// recomputed float here can create a different information set.
+fn canonical_replay_amount(
+    actual: f64,
+    expected: f64,
+    chip_unit_bb: f64,
+) -> Option<f64> {
+    replay_amount_matches(actual, expected, chip_unit_bb).then_some(expected)
+}
+
 
 /// Probability of one specified pair of unordered hole-card hands assigned
 /// to two specified players under sequential four-card dealing.
@@ -91,6 +102,15 @@ mod replay_precision_tests {
         assert!(replay_amount_matches(3.3000000000000003, 3.3, 0.01));
         assert!(replay_amount_matches(2.4255, 2.4255, 0.01));
         assert!(!replay_amount_matches(3.31, 3.30, 0.01));
+    }
+
+    #[test]
+    fn replay_history_preserves_the_original_bit_exact_amount() {
+        let recorded = 3.3_f64;
+        let replayed = 3.3000000000000003_f64;
+        let canonical = canonical_replay_amount(replayed, recorded, 0.01).unwrap();
+        assert_eq!(canonical.to_bits(), recorded.to_bits());
+        assert!(canonical_replay_amount(3.31, recorded, 0.01).is_none());
     }
 }
 
@@ -405,9 +425,9 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
                     (2, PlayerAction::Check) => true,
                     (3, PlayerAction::Call) => true,
                     (4, PlayerAction::BetTo(amount)) =>
-                        (*amount - expected_amount).abs() <= 1e-9,
+                        replay_amount_matches(*amount, expected_amount, state.betting.chip_unit_bb()),
                     (5, PlayerAction::RaiseTo(amount)) =>
-                        (*amount - expected_amount).abs() <= 1e-9,
+                        replay_amount_matches(*amount, expected_amount, state.betting.chip_unit_bb()),
                     (6, PlayerAction::AllIn) => true,
                     _ => false,
                 }
@@ -434,6 +454,18 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
             }
 
             state = self.apply_action(&state, action_index)?;
+            let actual_amount = state.betting.players()[actor].committed_this_street_bb;
+            let Some(canonical_amount) = canonical_replay_amount(
+                actual_amount,
+                expected_amount,
+                state.betting.chip_unit_bb(),
+            ) else {
+                return Ok(None);
+            };
+            let Some(last_event) = state.betting_history.last_mut() else {
+                return Err(CfrTraversalError::InvalidGameState);
+            };
+            last_event.amount_to_bb = canonical_amount;
         }
 
         if state.deal.board().len() != root_board_count
@@ -762,9 +794,9 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                                 (2, PlayerAction::Check) => true,
                                 (3, PlayerAction::Call) => true,
                                 (4, PlayerAction::BetTo(amount)) =>
-                                    (*amount - expected_amount).abs() <= 1e-9,
+                                    replay_amount_matches(*amount, expected_amount, state.betting.chip_unit_bb()),
                                 (5, PlayerAction::RaiseTo(amount)) =>
-                                    (*amount - expected_amount).abs() <= 1e-9,
+                                    replay_amount_matches(*amount, expected_amount, state.betting.chip_unit_bb()),
                                 (6, PlayerAction::AllIn) => true,
                                 _ => false,
                             }
@@ -799,19 +831,20 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                         };
                         let amount_to_bb =
                             state.betting.players()[actor].committed_this_street_bb;
-                        if !replay_amount_matches(
+                        let expected_amount = f64::from_bits(event.amount_to_bb_bits);
+                        let Some(canonical_amount) = canonical_replay_amount(
                             amount_to_bb,
-                            f64::from_bits(event.amount_to_bb_bits),
+                            expected_amount,
                             state.betting.chip_unit_bb(),
-                        ) {
+                        ) else {
                             #[cfg(test)] { replay_rejections[4] += 1; }
                             path_probability = 0.0;
                             break;
-                        }
+                        };
                         state.betting_history.push(BettingEvent {
                             player: actor as u8,
                             action: action_kind,
-                            amount_to_bb,
+                            amount_to_bb: canonical_amount,
                         });
                     }
 
@@ -1054,9 +1087,9 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                                     (2, PlayerAction::Check) => true,
                                     (3, PlayerAction::Call) => true,
                                     (4, PlayerAction::BetTo(amount)) =>
-                                        (*amount - expected_amount).abs() <= 1e-9,
+                                        replay_amount_matches(*amount, expected_amount, state.betting.chip_unit_bb()),
                                     (5, PlayerAction::RaiseTo(amount)) =>
-                                        (*amount - expected_amount).abs() <= 1e-9,
+                                        replay_amount_matches(*amount, expected_amount, state.betting.chip_unit_bb()),
                                     (6, PlayerAction::AllIn) => true,
                                     _ => false,
                                 }
@@ -1076,15 +1109,20 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                                 }
                             }
                             state = self.apply_action(&state, action_index)?;
-                            if !replay_amount_matches(
-                                state.betting.players()[actor].committed_this_street_bb,
-                                f64::from_bits(event.amount_to_bb_bits),
+                            let actual_amount =
+                                state.betting.players()[actor].committed_this_street_bb;
+                            let Some(canonical_amount) = canonical_replay_amount(
+                                actual_amount,
+                                expected_amount,
                                 state.betting.chip_unit_bb(),
-                            )
-                            {
+                            ) else {
                                 path_valid = false;
                                 break;
-                            }
+                            };
+                            let Some(last_event) = state.betting_history.last_mut() else {
+                                return Err(CfrTraversalError::InvalidGameState);
+                            };
+                            last_event.amount_to_bb = canonical_amount;
                         }
 
                         if !path_valid || state.betting.current_player() != Some(traverser) {
@@ -1354,9 +1392,9 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                                 (2, PlayerAction::Check) => true,
                                 (3, PlayerAction::Call) => true,
                                 (4, PlayerAction::BetTo(amount)) =>
-                                    (*amount - expected_amount).abs() <= 1e-9,
+                                    replay_amount_matches(*amount, expected_amount, betting.chip_unit_bb()),
                                 (5, PlayerAction::RaiseTo(amount)) =>
-                                    (*amount - expected_amount).abs() <= 1e-9,
+                                    replay_amount_matches(*amount, expected_amount, betting.chip_unit_bb()),
                                 (6, PlayerAction::AllIn) => true,
                                 _ => false,
                             }
@@ -1388,18 +1426,19 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                             _ => return Err(CfrTraversalError::InvalidGameState),
                         };
                         let amount_to_bb = betting.players()[actor].committed_this_street_bb;
-                        if !replay_amount_matches(
+                        let expected_amount = f64::from_bits(event.amount_to_bb_bits);
+                        let Some(canonical_amount) = canonical_replay_amount(
                             amount_to_bb,
-                            f64::from_bits(event.amount_to_bb_bits),
+                            expected_amount,
                             betting.chip_unit_bb(),
-                        ) {
+                        ) else {
                             path_probability = 0.0;
                             break;
-                        }
+                        };
                         history.push(BettingEvent {
                             player: actor as u8,
                             action: action_kind,
-                            amount_to_bb,
+                            amount_to_bb: canonical_amount,
                         });
                     }
 
