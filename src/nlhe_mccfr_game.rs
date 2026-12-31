@@ -24,6 +24,32 @@ use crate::card::Card;
 use crate::showdown::{settle_fold, settle_showdown};
 use crate::street::Street;
 
+/// Standard postflop bet/raise sizes used by the MCCFR action abstraction.
+/// Keeping this ladder centralized makes training and live policy adapters agree.
+pub const POSTFLOP_POT_FRACTIONS: [f64; 6] = [0.25, 0.33, 0.50, 0.75, 1.00, 1.50];
+
+/// Compare replayed commitments at the precision of the game's chip grid.
+/// This deliberately avoids requiring identical IEEE-754 bit patterns after
+/// equivalent sequences of floating-point additions.
+fn replay_amount_matches(actual: f64, expected: f64, chip_unit_bb: f64) -> bool {
+    if !actual.is_finite() || !expected.is_finite() || !chip_unit_bb.is_finite() {
+        return false;
+    }
+    let tolerance = (chip_unit_bb.abs() * 1e-7).max(expected.abs() * 1e-12);
+    (actual - expected).abs() <= tolerance
+}
+
+/// Preserve the amount recorded in the original history after validating the
+/// replayed commitment. Betting-history identity is bit-exact, so storing a
+/// recomputed float here can create a different information set.
+fn canonical_replay_amount(
+    actual: f64,
+    expected: f64,
+    chip_unit_bb: f64,
+) -> Option<f64> {
+    replay_amount_matches(actual, expected, chip_unit_bb).then_some(expected)
+}
+
 
 /// Probability of one specified pair of unordered hole-card hands assigned
 /// to two specified players under sequential four-card dealing.
@@ -65,6 +91,27 @@ fn exact_public_board_deal_probability(cards_after_hole: usize, street: Street) 
         probability /= (cards_after_hole - 4) as f64;
     }
     Some(probability)
+}
+
+#[cfg(test)]
+mod replay_precision_tests {
+    use super::{canonical_replay_amount, replay_amount_matches};
+
+    #[test]
+    fn replay_amount_comparison_accepts_float_noise_but_rejects_a_chip_difference() {
+        assert!(replay_amount_matches(3.3000000000000003, 3.3, 0.01));
+        assert!(replay_amount_matches(2.4255, 2.4255, 0.01));
+        assert!(!replay_amount_matches(3.31, 3.30, 0.01));
+    }
+
+    #[test]
+    fn replay_history_preserves_the_original_bit_exact_amount() {
+        let recorded = 3.3_f64;
+        let replayed = 3.3000000000000003_f64;
+        let canonical = canonical_replay_amount(replayed, recorded, 0.01).unwrap();
+        assert_eq!(canonical.to_bits(), recorded.to_bits());
+        assert!(canonical_replay_amount(3.31, recorded, 0.01).is_none());
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +157,10 @@ pub struct NlheMccfrGame<A: NlheInformationSetAbstraction> {
     rake_fraction: f64,
     rake_cap_bb: Option<f64>,
     history_interner: Mutex<BettingHistoryInterner>,
+    // Test-only trace: detect when one information-set key is produced with
+    // different ordered legal-action lists before the store reports a count mismatch.
+    #[cfg(test)]
+    diagnostic_action_views: Mutex<HashMap<crate::information_set::InformationSetKey, (Vec<PlayerAction>, String)>>,
 }
 
 impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
@@ -142,6 +193,8 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
             rake_fraction: config.rake_fraction,
             rake_cap_bb: config.rake_cap_bb,
             history_interner: Mutex::new(BettingHistoryInterner::default()),
+            #[cfg(test)]
+            diagnostic_action_views: Mutex::new(HashMap::new()),
         }, state))
     }
 
@@ -202,9 +255,46 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
     ) -> Result<crate::nlhe_mccfr::NlheDecisionView, CfrTraversalError> {
         let mut interner = self.history_interner.lock()
             .map_err(|_| CfrTraversalError::InvalidGameState)?;
-        observation.abstracted_decision_view_with_interner(
-            betting, &self.abstraction, &mut interner,
-        ).map_err(|_| CfrTraversalError::InvalidGameState)
+        let view = (if observation.street() == Street::Preflop {
+            observation.abstracted_decision_view_with_interner(
+                betting, &self.abstraction, &mut interner,
+            )
+        } else {
+            // Use one centralized standard sizing ladder for every postflop
+            // MCCFR decision, in addition to legal minimum and all-in actions.
+            observation.abstracted_decision_view_with_pot_fractions_with_interner(
+                betting,
+                &self.abstraction,
+                &mut interner,
+                &POSTFLOP_POT_FRACTIONS,
+            )
+        }).map_err(|_| CfrTraversalError::InvalidGameState)?;
+
+        #[cfg(test)]
+        {
+            let mut seen = self.diagnostic_action_views.lock()
+                .map_err(|_| CfrTraversalError::InvalidGameState)?;
+            let current_state = format!("{:?}", betting);
+            if let Some((previous_actions, previous_state)) = seen.get(&view.information_set) {
+                if previous_actions != view.actions() {
+                    eprintln!(
+                        "INFOSET_ACTION_VIEW_COLLISION key={:?} previous_actions={:?} current_actions={:?} previous_betting_state={} current_betting_state={} player={} street={:?} board={:?} history={:?}",
+                        view.information_set,
+                        previous_actions,
+                        view.actions(),
+                        previous_state,
+                        current_state,
+                        observation.player(),
+                        observation.street(),
+                        observation.board(),
+                        observation.public_state().betting_history,
+                    );
+                }
+            } else {
+                seen.insert(view.information_set, (view.actions().to_vec(), current_state));
+            }
+        }
+        Ok(view)
     }
 
     fn draw_specific_card(
@@ -367,9 +457,9 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
                     (2, PlayerAction::Check) => true,
                     (3, PlayerAction::Call) => true,
                     (4, PlayerAction::BetTo(amount)) =>
-                        (*amount - expected_amount).abs() <= 1e-9,
+                        replay_amount_matches(*amount, expected_amount, state.betting.chip_unit_bb()),
                     (5, PlayerAction::RaiseTo(amount)) =>
-                        (*amount - expected_amount).abs() <= 1e-9,
+                        replay_amount_matches(*amount, expected_amount, state.betting.chip_unit_bb()),
                     (6, PlayerAction::AllIn) => true,
                     _ => false,
                 }
@@ -396,6 +486,18 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
             }
 
             state = self.apply_action(&state, action_index)?;
+            let actual_amount = state.betting.players()[actor].committed_this_street_bb;
+            let Some(canonical_amount) = canonical_replay_amount(
+                actual_amount,
+                expected_amount,
+                state.betting.chip_unit_bb(),
+            ) else {
+                return Ok(None);
+            };
+            let Some(last_event) = state.betting_history.last_mut() else {
+                return Err(CfrTraversalError::InvalidGameState);
+            };
+            last_event.amount_to_bb = canonical_amount;
         }
 
         if state.deal.board().len() != root_board_count
@@ -576,11 +678,13 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                     let Some(traverser_hands) = self.abstraction.private_hand_combos_for_bucket(
                         information_set.private_hand_bucket,
                     ) else {
+                        #[cfg(test)] eprintln!("AVG_SKIP: private_hand_bucket_decode");
                         return Ok(None);
                     };
                     let Some(target_board) = exact_public_board_from_bucket(
                         information_set.public_state_bucket, information_set.street,
                     ) else {
+                        #[cfg(test)] eprintln!("AVG_SKIP: exact_public_board_decode");
                         return Ok(None);
                     };
                     traverser_hands.into_iter()
@@ -588,6 +692,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                         .collect()
                 } else {
                     let Some(preimages) = joint_postflop_preimages else {
+                        #[cfg(test)] eprintln!("AVG_SKIP: joint_preimages_unavailable");
                         return Ok(None);
                     };
                     preimages
@@ -623,6 +728,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                     preimages
                 };
             if available.len() < 8 {
+                #[cfg(test)] eprintln!("AVG_SKIP: insufficient_available_cards({})", available.len());
                 return Ok(None);
             }
 
@@ -630,6 +736,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             let Some(board_probability) =
                 exact_public_board_deal_probability(cards_after_hole, information_set.street)
             else {
+                #[cfg(test)] eprintln!("AVG_SKIP: board_probability_undefined");
                 return Ok(None);
             };
 
@@ -641,9 +748,13 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             let Some(unordered_assignment_probability) =
                 exact_hu_private_hand_assignment_probability(available.len())
             else {
+                #[cfg(test)] eprintln!("AVG_SKIP: private_assignment_probability_undefined");
                 return Ok(None);
             };
             let mut inclusion_probability = 0.0_f64;
+            // Diagnostic counters classify why a concrete replay fails to reach
+            // an information set that the sampled traversal actually visited.
+            #[cfg(test)] let mut replay_rejections = [0_u64; 7];
 
             // A bucket may represent multiple concrete joint hand/board
             // states. Sum each disjoint chance event exactly once.
@@ -676,6 +787,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                         state = self.draw_specific_card(&state, card)?;
                     }
 
+                    #[cfg(test)] { replay_rejections[0] += 1; }
                     let mut path_probability = 1.0_f64;
                     for event in &target_history {
                         while state.betting.is_complete()
@@ -686,6 +798,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
 
                         let actor = event.player as usize;
                         if actor >= 2 || state.betting.current_player() != Some(actor) {
+                            #[cfg(test)] { replay_rejections[1] += 1; }
                             path_probability = 0.0;
                             break;
                         }
@@ -713,14 +826,15 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                                 (2, PlayerAction::Check) => true,
                                 (3, PlayerAction::Call) => true,
                                 (4, PlayerAction::BetTo(amount)) =>
-                                    (*amount - expected_amount).abs() <= 1e-9,
+                                    replay_amount_matches(*amount, expected_amount, state.betting.chip_unit_bb()),
                                 (5, PlayerAction::RaiseTo(amount)) =>
-                                    (*amount - expected_amount).abs() <= 1e-9,
+                                    replay_amount_matches(*amount, expected_amount, state.betting.chip_unit_bb()),
                                 (6, PlayerAction::AllIn) => true,
                                 _ => false,
                             }
                         });
                         let Some(action_index) = action_index else {
+                            #[cfg(test)] { replay_rejections[2] += 1; }
                             path_probability = 0.0;
                             break;
                         };
@@ -731,6 +845,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                             ).map_err(CfrTraversalError::InformationSet)?;
                             path_probability *= strategy[action_index];
                             if path_probability <= 0.0 {
+                                #[cfg(test)] { replay_rejections[3] += 1; }
                                 break;
                             }
                         }
@@ -748,14 +863,20 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                         };
                         let amount_to_bb =
                             state.betting.players()[actor].committed_this_street_bb;
-                        if amount_to_bb.to_bits() != event.amount_to_bb_bits {
+                        let expected_amount = f64::from_bits(event.amount_to_bb_bits);
+                        let Some(canonical_amount) = canonical_replay_amount(
+                            amount_to_bb,
+                            expected_amount,
+                            state.betting.chip_unit_bb(),
+                        ) else {
+                            #[cfg(test)] { replay_rejections[4] += 1; }
                             path_probability = 0.0;
                             break;
-                        }
+                        };
                         state.betting_history.push(BettingEvent {
                             player: actor as u8,
                             action: action_kind,
-                            amount_to_bb,
+                            amount_to_bb: canonical_amount,
                         });
                     }
 
@@ -769,6 +890,11 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                         || state.deal.board().len() != target_board.len()
                         || state.betting.current_player() != Some(traverser)
                     {
+                        #[cfg(test)] {
+                            if path_probability > 0.0 {
+                                replay_rejections[5] += 1;
+                            }
+                        }
                         continue;
                     }
 
@@ -800,6 +926,7 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
             }
 
             if inclusion_probability <= 0.0 {
+                #[cfg(test)] eprintln!("AVG_SKIP: exact_union_probability_zero street={:?} history_events={} replay_rejections={:?}", information_set.street, target_history.len(), replay_rejections);
                 return Ok(None);
             }
             return Ok(Some(inclusion_probability));
@@ -992,9 +1119,9 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                                     (2, PlayerAction::Check) => true,
                                     (3, PlayerAction::Call) => true,
                                     (4, PlayerAction::BetTo(amount)) =>
-                                        (*amount - expected_amount).abs() <= 1e-9,
+                                        replay_amount_matches(*amount, expected_amount, state.betting.chip_unit_bb()),
                                     (5, PlayerAction::RaiseTo(amount)) =>
-                                        (*amount - expected_amount).abs() <= 1e-9,
+                                        replay_amount_matches(*amount, expected_amount, state.betting.chip_unit_bb()),
                                     (6, PlayerAction::AllIn) => true,
                                     _ => false,
                                 }
@@ -1014,12 +1141,20 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                                 }
                             }
                             state = self.apply_action(&state, action_index)?;
-                            if state.betting.players()[actor].committed_this_street_bb.to_bits()
-                                != event.amount_to_bb_bits
-                            {
+                            let actual_amount =
+                                state.betting.players()[actor].committed_this_street_bb;
+                            let Some(canonical_amount) = canonical_replay_amount(
+                                actual_amount,
+                                expected_amount,
+                                state.betting.chip_unit_bb(),
+                            ) else {
                                 path_valid = false;
                                 break;
-                            }
+                            };
+                            let Some(last_event) = state.betting_history.last_mut() else {
+                                return Err(CfrTraversalError::InvalidGameState);
+                            };
+                            last_event.amount_to_bb = canonical_amount;
                         }
 
                         if !path_valid || state.betting.current_player() != Some(traverser) {
@@ -1289,9 +1424,9 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                                 (2, PlayerAction::Check) => true,
                                 (3, PlayerAction::Call) => true,
                                 (4, PlayerAction::BetTo(amount)) =>
-                                    (*amount - expected_amount).abs() <= 1e-9,
+                                    replay_amount_matches(*amount, expected_amount, betting.chip_unit_bb()),
                                 (5, PlayerAction::RaiseTo(amount)) =>
-                                    (*amount - expected_amount).abs() <= 1e-9,
+                                    replay_amount_matches(*amount, expected_amount, betting.chip_unit_bb()),
                                 (6, PlayerAction::AllIn) => true,
                                 _ => false,
                             }
@@ -1323,14 +1458,19 @@ impl<A: NlheInformationSetAbstraction> LazyMccfrGame for NlheMccfrGame<A> {
                             _ => return Err(CfrTraversalError::InvalidGameState),
                         };
                         let amount_to_bb = betting.players()[actor].committed_this_street_bb;
-                        if amount_to_bb.to_bits() != event.amount_to_bb_bits {
+                        let expected_amount = f64::from_bits(event.amount_to_bb_bits);
+                        let Some(canonical_amount) = canonical_replay_amount(
+                            amount_to_bb,
+                            expected_amount,
+                            betting.chip_unit_bb(),
+                        ) else {
                             path_probability = 0.0;
                             break;
-                        }
+                        };
                         history.push(BettingEvent {
                             player: actor as u8,
                             action: action_kind,
-                            amount_to_bb,
+                            amount_to_bb: canonical_amount,
                         });
                     }
 
@@ -3619,6 +3759,9 @@ mod tests {
         assert_eq!(root.betting.current_player(), Some(1));
 
         let root_view = game.decision_view(&root).unwrap();
+        // This small flop pot has a 1BB minimum bet, so 25% (0.5BB)
+        // is correctly filtered as illegal here. The sizing ladder itself
+        // is covered at a pot size where every configured fraction is legal.
         let check_index = root_view.actions().iter()
             .position(|action| *action == PlayerAction::Check).unwrap();
         let bet_index = root_view.actions().iter()
@@ -3631,12 +3774,12 @@ mod tests {
         let check_response = game.decision_view(&after_check).unwrap();
         let bet_response = game.decision_view(&after_bet).unwrap();
 
-        // On check: [check, bet, all-in]. Facing a bet: [fold, call,
-        // raise, all-in]. The test abstraction uses three stable categories:
-        // passive, aggressive, all-in. Call is intentionally omitted so
-        // every retained response remains a real next decision for player 1.
-        assert_eq!(check_response.action_count(), 3);
-        assert_eq!(bet_response.action_count(), 4);
+        // The production postflop view now includes additional pot-fraction
+        // sizes. This traversal deliberately maps a stable three-action
+        // subset per sibling branch, so assert the mapped indices remain
+        // available rather than pinning the full production action count.
+        assert!(check_response.action_count() >= 3);
+        assert!(bet_response.action_count() >= 4);
         assert_eq!(check_response.actions()[0], PlayerAction::Check);
         assert!(matches!(check_response.actions()[1], PlayerAction::BetTo(_)));
         assert_eq!(check_response.actions()[2], PlayerAction::AllIn);
@@ -4034,13 +4177,15 @@ mod tests {
 
         let opponent = game.decision_view(&root).unwrap();
         let mut store = InformationSetStore::new();
-        let opponent_regrets = (0..opponent.action_count())
-            .map(|index| (index + 1) as f64)
-            .collect::<Vec<_>>();
-        store.add_regret_deltas(opponent.information_set, &opponent_regrets).unwrap();
-
         let opponent_check = opponent.actions().iter()
             .position(|action| *action == PlayerAction::Check).unwrap();
+        // Force the sampled opponent branch through check. The test is about
+        // preserving traverser regret initialization when exact inclusion is
+        // unavailable, not about a seed-dependent draw from an expanded
+        // postflop action distribution.
+        let mut opponent_regrets = vec![0.0; opponent.action_count()];
+        opponent_regrets[opponent_check] = 1.0;
+        store.add_regret_deltas(opponent.information_set, &opponent_regrets).unwrap();
         let after_opponent = game.apply_action(&root, opponent_check).unwrap();
         let target = game.decision_view(&after_opponent).unwrap().information_set;
         assert_eq!(target.player, 0);
@@ -5096,6 +5241,37 @@ mod tests {
             + expected_rake).abs() < 1e-8);
     }
 
+    /// Short diagnostic for classifying average-policy omissions before the full benchmark.
+    #[test]
+    #[ignore]
+    fn diagnose_heads_up_average_strategy_skips() {
+        let mut config = NlheConfig::six_max_default();
+        config.player_count = 2;
+        config.starting_stack_bb = 100.0;
+        config.ante_bb = 0.0;
+        config.rake_fraction = 0.03;
+        config.rake_cap_bb = None;
+        let mut solver = NlheHeadsUpSolver::new(
+            config, 0, &[],
+            crate::nlhe_mccfr::HeadsUpSuitIsomorphicAbstraction::new(ExactHeadsUpBuckets),
+            0x100_BB_50,
+        ).unwrap();
+        let mut skipped = [0_u64; 4];
+        let mut accumulated = [0_u64; 4];
+        for iteration in 1..=2 {
+            let stats = solver.step().unwrap();
+            for street in 0..4 {
+                skipped[street] += stats.average_strategy_skipped_by_street[street];
+                accumulated[street] += stats.average_strategy_accumulated_by_street[street];
+            }
+            println!("diagnostic iteration={iteration} skipped_by_street={:?} accumulated_by_street={:?}",
+                stats.average_strategy_skipped_by_street,
+                stats.average_strategy_accumulated_by_street);
+        }
+        println!("diagnostic totals skipped_by_street={skipped:?} accumulated_by_street={accumulated:?}");
+        assert!(accumulated.iter().sum::<u64>() > 0);
+    }
+
     /// Diagnostic only: this uses 169-class private hands and exact public-board
     /// keys to measure real 100BB HU traversal cost and average-policy coverage.
     /// It is not a strategy-quality benchmark or an exploitability measurement.
@@ -5141,6 +5317,9 @@ mod tests {
     /// Diagnostic only: measures information-set revisits and average-policy
     /// movement on the standard 100BB HU game. This is not a convergence proof
     /// or an exploitability measurement.
+    /// Collapse two position-swapped outcomes into one observation per seed.
+    /// The two seats share the same deal seed and are therefore not assumed
+    /// independent when estimating the pooled standard error.
     #[test]
     #[ignore]
     fn benchmark_heads_up_100bb_strategy_revisit_rate() {
@@ -5361,7 +5540,13 @@ mod tests {
             let game = solver.game();
             let mut state = solver.root_state().clone();
             let mut chance_rng = EvalRng::seeded(seed ^ 0xA11C_E5EED);
-            let mut action_rng = EvalRng::seeded(seed ^ 0x5EED_1234);
+            // Keep action randomness independent by seat. In a trained-vs-profile
+            // hand, the trained player's policy consumes a different number of
+            // draws than the profile baseline; a shared stream would therefore
+            // shift the opponent's random actions and break the paired design.
+            let mut action_rngs: [EvalRng; 2] = std::array::from_fn(|player| {
+                EvalRng::seeded(seed ^ 0x5EED_1234 ^ ((player as u64) * 0x9E37_79B9))
+            });
             let mut covered = [0_u64; 4];
             let mut missing = [0_u64; 4];
             // Miss diagnostics: exact key, plus nearest-key matches after
@@ -5391,7 +5576,7 @@ mod tests {
                             match solver.average_policy_for_state(&state).unwrap() {
                                 Some(policy) => {
                                     covered[street_index] += 1;
-                                    let sample = action_rng.next_f64();
+                                    let sample = action_rngs[player].next_f64();
                                     let mut cumulative = 0.0_f64;
                                     let mut selected = None;
                                     let mut last_positive = None;
@@ -5432,7 +5617,7 @@ mod tests {
                                     for index in 0..4 {
                                         if relaxed[index] { miss_dimensions[street_index][index] += 1; }
                                     }
-                                    (action_rng.next_f64() * view.action_count() as f64)
+                                    (action_rngs[player].next_f64() * view.action_count() as f64)
                                         as usize % view.action_count()
                                 }
                             }
@@ -5440,8 +5625,8 @@ mod tests {
                             select_profile_action(
                                 view.actions(),
                                 opponent_style,
-                                action_rng.next_f64(),
-                                action_rng.next_f64(),
+                                action_rngs[player].next_f64(),
+                                action_rngs[player].next_f64(),
                             )
                         };
                         state = game.apply_action(&state, action_index).unwrap();
@@ -5451,11 +5636,9 @@ mod tests {
         }
 
         fn mean_and_ci(values: &[f64]) -> (f64, f64) {
-            let mean = values.iter().sum::<f64>() / values.len() as f64;
-            let variance = values.iter().map(|value| (value - mean).powi(2)).sum::<f64>()
-                / (values.len().saturating_sub(1).max(1)) as f64;
-            let half_width = 1.96 * (variance / values.len() as f64).sqrt();
-            (mean, half_width)
+            let estimate = crate::strategy_eval::mean_and_ci(values)
+                .expect("benchmark must provide at least two finite independent samples");
+            (estimate.mean, estimate.half_width_95)
         }
 
         const EVALUATION_HANDS: u64 = 300;
@@ -5533,6 +5716,36 @@ mod tests {
                     miss_dimensions[player],
                 );
             }
+
+            // Pool the paired, same-seed differences from both seat assignments.
+            // This is the primary profile-adjusted estimate; the per-seat lines
+            // above remain visible so positional asymmetry cannot be hidden.
+            let pooled_differences = crate::strategy_eval::pool_seat_swapped_differences(
+                &paired_differences[0],
+                &paired_differences[1],
+            ).expect("seat-swapped samples must be finite and paired");
+            // Each seed contributes one observation: the mean of both seat
+            // assignments. This preserves the paired design and avoids
+            // treating correlated seat-swapped outcomes as 2N independent hands.
+            let (pooled_delta, pooled_ci) = mean_and_ci(&pooled_differences);
+            let (seat_zero_delta, _) = mean_and_ci(&paired_differences[0]);
+            let (seat_one_delta, _) = mean_and_ci(&paired_differences[1]);
+            let positional_gap = (seat_zero_delta - seat_one_delta).abs();
+            let pooled_coverage = policy_covered.iter().flatten().sum::<u64>();
+            let pooled_missing = policy_missing.iter().flatten().sum::<u64>();
+            let pooled_queries = pooled_coverage + pooled_missing;
+            let pooled_coverage_pct = if pooled_queries == 0 {
+                0.0
+            } else {
+                pooled_coverage as f64 / pooled_queries as f64 * 100.0
+            };
+            assert_eq!(pooled_differences.len(), EVALUATION_HANDS as usize);
+            assert!(pooled_delta.is_finite() && pooled_ci.is_finite());
+            assert!(positional_gap.is_finite());
+            println!(
+                "HU 100BB pooled paired evaluation, style={style_name}, independent_seed_pairs={}, trained_minus_mirror_baseline={pooled_delta:.4} BB +/- {pooled_ci:.4}, positional_mean_gap={positional_gap:.4} BB, policy_coverage={pooled_coverage_pct:.2}% ({pooled_coverage}/{pooled_queries})",
+                pooled_differences.len(),
+            );
         }
     }
 

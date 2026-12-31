@@ -2503,4 +2503,81 @@ mod tests {
         }
     }
 
+
+    struct TerminalRegretOracleGame {
+        traverser: usize,
+    }
+
+    impl LazyMccfrGame for TerminalRegretOracleGame {
+        type State = u8;
+
+        fn node(&self, state: &u8) -> Result<LazyMccfrNode, CfrTraversalError> {
+            Ok(match state {
+                0 => LazyMccfrNode::Decision {
+                    player: self.traverser,
+                    information_set: key(self.traverser as u8, 990 + self.traverser as u32),
+                    action_count: 2,
+                },
+                1 => LazyMccfrNode::Terminal {
+                    utilities: if self.traverser == 0 {
+                        vec![2.0, -2.0]
+                    } else {
+                        vec![-2.0, 2.0]
+                    },
+                },
+                2 => LazyMccfrNode::Terminal {
+                    utilities: if self.traverser == 0 {
+                        vec![-1.0, 1.0]
+                    } else {
+                        vec![1.0, -1.0]
+                    },
+                },
+                _ => return Err(CfrTraversalError::InvalidGameState),
+            })
+        }
+
+        fn sample_chance(&self, _: &u8, _: f64) -> Result<(u8, f64), CfrTraversalError> {
+            Err(CfrTraversalError::InvalidChanceOutcomes)
+        }
+
+        fn apply_action(&self, state: &u8, action: usize) -> Result<u8, CfrTraversalError> {
+            match (*state, action) {
+                (0, 0) => Ok(1),
+                (0, 1) => Ok(2),
+                _ => Err(CfrTraversalError::InvalidGameTransition),
+            }
+        }
+    }
+
+    #[test]
+    fn lazy_regret_updates_match_exact_terminal_utility_oracle_for_both_seats() {
+        for traverser in 0..2 {
+            let info = key(traverser as u8, 990 + traverser as u32);
+            let mut store = InformationSetStore::new();
+
+            let stats = sample_lazy_traversal(
+                &TerminalRegretOracleGame { traverser },
+                &0,
+                2,
+                traverser,
+                &mut store,
+                0x5eed + traverser as u64,
+            ).unwrap();
+
+            let expected_utility = if traverser == 0 {
+                vec![0.5, -0.5]
+            } else {
+                vec![-0.5, 0.5]
+            };
+            assert_eq!(stats.utility, expected_utility,
+                "terminal utility must retain the original player-seat ordering");
+
+            let regrets = &store.regret_sum_snapshot()[&info];
+            assert!((regrets[0] - 1.5).abs() < 1e-12,
+                "seat {traverser}: action 0 regret was {}", regrets[0]);
+            assert!((regrets[1] + 1.5).abs() < 1e-12,
+                "seat {traverser}: action 1 regret was {}", regrets[1]);
+        }
+    }
+
 }

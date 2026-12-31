@@ -12,6 +12,9 @@ pub struct NlheConfig {
     /// Fraction of an eligible pot collected once the flop has been dealt; 0.0 disables rake.
     pub rake_fraction: f64,
     pub rake_cap_bb: Option<f64>,
+    /// Smallest transferable chip amount, expressed in big blinds.
+    /// Used for rake rounding and odd-chip allocation at settlement.
+    pub chip_unit_bb: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +24,8 @@ pub enum NlheConfigError {
     InvalidStack,
     InvalidAnte,
     InvalidRake,
+    InvalidChipUnit,
+    InvalidChipAmount,
 }
 
 impl NlheConfig {
@@ -33,6 +38,7 @@ impl NlheConfig {
             starting_stack_bb: 100.0,
             rake_fraction: 0.03,
             rake_cap_bb: None,
+            chip_unit_bb: 0.01,
         }
     }
 
@@ -52,6 +58,21 @@ impl NlheConfig {
         }
         if !self.ante_bb.is_finite() || self.ante_bb < 0.0 {
             return Err(NlheConfigError::InvalidAnte);
+        }
+        if !self.chip_unit_bb.is_finite() || self.chip_unit_bb <= 0.0 {
+            return Err(NlheConfigError::InvalidChipUnit);
+        }
+        let aligned = |amount: f64| {
+            let units = amount / self.chip_unit_bb;
+            units.is_finite()
+                && (units - units.round()).abs() <= 1e-7_f64.max(units.abs() * 1e-10)
+        };
+        if !aligned(self.small_blind_bb)
+            || !aligned(self.big_blind_bb)
+            || !aligned(self.ante_bb)
+            || !aligned(self.starting_stack_bb)
+        {
+            return Err(NlheConfigError::InvalidChipAmount);
         }
         if !self.rake_fraction.is_finite() || !(0.0..=1.0).contains(&self.rake_fraction)
             || self.rake_cap_bb.is_some_and(|cap| !cap.is_finite() || cap < 0.0)
@@ -111,7 +132,7 @@ pub fn deal_holdem(player_count: usize, seed: u64) -> Result<HoldemDeal, DealErr
 
     let mut rng = XorShift64::new(seed);
     for index in (1..deck.len()).rev() {
-        let swap_index = (rng.next() as usize) % (index + 1);
+        let swap_index = rng.next_bounded((index + 1) as u64) as usize;
         deck.swap(index, swap_index);
     }
 
@@ -205,7 +226,12 @@ impl NlheDeck {
             return Err(NlheDeckError::InvalidDraw);
         }
         if self.remaining == 0 { return Err(NlheDeckError::DeckExhausted); }
-        let target = (draw * self.remaining as f64) as usize;
+        // Floating-point multiplication can round the largest value below 1.0
+        // up to `remaining`, which is outside the valid ordinal range. Clamp the
+        // rounded endpoint to the final available card; this only corrects that
+        // representation boundary and preserves the intended half-open interval.
+        let target = ((draw * self.remaining as f64) as usize)
+            .min(self.remaining as usize - 1);
         let mut ordinal = 0usize;
         for id in 0..52 {
             if self.unavailable[id] { continue; }
@@ -555,6 +581,23 @@ impl XorShift64 {
         self.state = value;
         value
     }
+
+    /// Uniformly sample an integer in [0, upper) using rejection sampling.
+    /// This avoids modulo bias in Fisher-Yates deck shuffling.
+    fn next_bounded(&mut self, upper: u64) -> u64 {
+        assert!(upper > 0);
+        // XorShift64 is seeded with a non-zero state and never emits zero,
+        // so its output domain has exactly u64::MAX values: 1..=u64::MAX.
+        // Shift that domain to 0..u64::MAX-1 and reject the incomplete tail.
+        let range = u64::MAX;
+        let limit = range - range % upper;
+        loop {
+            let value = self.next() - 1;
+            if value < limit {
+                return value % upper;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -562,6 +605,31 @@ mod tests {
     use super::*;
     use crate::card::{Rank, Suit};
 
+
+    #[test]
+    fn config_requires_a_finite_positive_chip_unit() {
+        let mut config = NlheConfig::six_max_default();
+        assert_eq!(config.validate(), Ok(()));
+        config.chip_unit_bb = 0.0;
+        assert_eq!(config.validate(), Err(NlheConfigError::InvalidChipUnit));
+        config.chip_unit_bb = f64::NAN;
+        assert_eq!(config.validate(), Err(NlheConfigError::InvalidChipUnit));
+        config.chip_unit_bb = f64::INFINITY;
+        assert_eq!(config.validate(), Err(NlheConfigError::InvalidChipUnit));
+    }
+
+    #[test]
+    fn config_rejects_blinds_antes_and_starting_stacks_off_chip_grid() {
+        let mut config = NlheConfig::six_max_default();
+        config.small_blind_bb = 0.505;
+        assert_eq!(config.validate(), Err(NlheConfigError::InvalidChipAmount));
+        config = NlheConfig::six_max_default();
+        config.ante_bb = 0.005;
+        assert_eq!(config.validate(), Err(NlheConfigError::InvalidChipAmount));
+        config = NlheConfig::six_max_default();
+        config.starting_stack_bb = 100.005;
+        assert_eq!(config.validate(), Err(NlheConfigError::InvalidChipAmount));
+    }
 
     #[test]
     fn lazy_deck_excludes_known_cards_and_draws_without_replacement() {
@@ -578,6 +646,24 @@ mod tests {
             drawn.push(card);
         }
         assert_eq!(deck.remaining_count(), 44);
+    }
+
+    #[test]
+    fn lazy_deck_accepts_largest_valid_uniform_draw_for_every_remaining_count() {
+        let mut deck = NlheDeck::new(&[]).unwrap();
+        let largest_draw_below_one = f64::from_bits(1.0_f64.to_bits() - 1);
+        let mut drawn = Vec::new();
+
+        while deck.remaining_count() > 0 {
+            let (card, probability) = deck.draw_uniform(largest_draw_below_one).unwrap();
+            assert!(!drawn.contains(&card));
+            assert!((probability - 1.0 / (52 - drawn.len()) as f64).abs() < 1e-12);
+            drawn.push(card);
+        }
+
+        assert_eq!(drawn.len(), 52);
+        assert_eq!(deck.remaining_count(), 0);
+        assert_eq!(deck.draw_uniform(largest_draw_below_one), Err(NlheDeckError::DeckExhausted));
     }
 
     #[test]
@@ -668,6 +754,16 @@ mod tests {
         assert_eq!(config.starting_stack_bb, 100.0);
         assert_eq!(config.rake_fraction, 0.03);
         assert_eq!(config.rake_cap_bb, None);
+    }
+
+    #[test]
+    fn bounded_rng_outputs_only_values_inside_requested_range() {
+        let mut rng = XorShift64::new(0xB0A1DED);
+        for upper in 1..=52 {
+            for _ in 0..2048 {
+                assert!(rng.next_bounded(upper) < upper);
+            }
+        }
     }
 
     #[test]
