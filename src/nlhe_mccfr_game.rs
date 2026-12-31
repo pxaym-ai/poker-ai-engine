@@ -160,7 +160,7 @@ pub struct NlheMccfrGame<A: NlheInformationSetAbstraction> {
     // Test-only trace: detect when one information-set key is produced with
     // different ordered legal-action lists before the store reports a count mismatch.
     #[cfg(test)]
-    diagnostic_action_views: Mutex<HashMap<crate::information_set::InformationSetKey, Vec<PlayerAction>>>,
+    diagnostic_action_views: Mutex<HashMap<crate::information_set::InformationSetKey, (Vec<PlayerAction>, String)>>,
 }
 
 impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
@@ -274,24 +274,24 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
         {
             let mut seen = self.diagnostic_action_views.lock()
                 .map_err(|_| CfrTraversalError::InvalidGameState)?;
-            if let Some(previous) = seen.get(&view.information_set) {
-                if previous != view.actions() {
+            let current_state = format!("{:?}", betting);
+            if let Some((previous_actions, previous_state)) = seen.get(&view.information_set) {
+                if previous_actions != view.actions() {
                     eprintln!(
-                        "INFOSET_ACTION_VIEW_COLLISION key={:?} previous_actions={:?} current_actions={:?} player={} street={:?} board={:?} pot_bb={:.12} current_bet_bb={:.12} stacks={:?} history={:?}",
+                        "INFOSET_ACTION_VIEW_COLLISION key={:?} previous_actions={:?} current_actions={:?} previous_betting_state={} current_betting_state={} player={} street={:?} board={:?} history={:?}",
                         view.information_set,
-                        previous,
+                        previous_actions,
                         view.actions(),
+                        previous_state,
+                        current_state,
                         observation.player(),
                         observation.street(),
                         observation.board(),
-                        betting.pot_bb(),
-                        betting.current_bet_bb(),
-                        betting.players().iter().map(|p| (p.stack_bb, p.committed_this_street_bb, p.folded, p.all_in)).collect::<Vec<_>>(),
                         observation.public_state().betting_history,
                     );
                 }
             } else {
-                seen.insert(view.information_set, view.actions().to_vec());
+                seen.insert(view.information_set, (view.actions().to_vec(), current_state));
             }
         }
         Ok(view)
