@@ -157,6 +157,10 @@ pub struct NlheMccfrGame<A: NlheInformationSetAbstraction> {
     rake_fraction: f64,
     rake_cap_bb: Option<f64>,
     history_interner: Mutex<BettingHistoryInterner>,
+    // Test-only trace: detect when one information-set key is produced with
+    // different ordered legal-action lists before the store reports a count mismatch.
+    #[cfg(test)]
+    diagnostic_action_views: Mutex<HashMap<crate::information_set::InformationSetKey, Vec<PlayerAction>>>,
 }
 
 impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
@@ -189,6 +193,8 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
             rake_fraction: config.rake_fraction,
             rake_cap_bb: config.rake_cap_bb,
             history_interner: Mutex::new(BettingHistoryInterner::default()),
+            #[cfg(test)]
+            diagnostic_action_views: Mutex::new(HashMap::new()),
         }, state))
     }
 
@@ -249,7 +255,7 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
     ) -> Result<crate::nlhe_mccfr::NlheDecisionView, CfrTraversalError> {
         let mut interner = self.history_interner.lock()
             .map_err(|_| CfrTraversalError::InvalidGameState)?;
-        (if observation.street() == Street::Preflop {
+        let view = (if observation.street() == Street::Preflop {
             observation.abstracted_decision_view_with_interner(
                 betting, &self.abstraction, &mut interner,
             )
@@ -262,7 +268,33 @@ impl<A: NlheInformationSetAbstraction> NlheMccfrGame<A> {
                 &mut interner,
                 &POSTFLOP_POT_FRACTIONS,
             )
-        }).map_err(|_| CfrTraversalError::InvalidGameState)
+        }).map_err(|_| CfrTraversalError::InvalidGameState)?;
+
+        #[cfg(test)]
+        {
+            let mut seen = self.diagnostic_action_views.lock()
+                .map_err(|_| CfrTraversalError::InvalidGameState)?;
+            if let Some(previous) = seen.get(&view.information_set) {
+                if previous != view.actions() {
+                    eprintln!(
+                        "INFOSET_ACTION_VIEW_COLLISION key={:?} previous_actions={:?} current_actions={:?} player={} street={:?} board={:?} pot_bb={:.12} current_bet_bb={:.12} stacks={:?} history={:?}",
+                        view.information_set,
+                        previous,
+                        view.actions(),
+                        observation.player(),
+                        observation.street(),
+                        observation.board(),
+                        betting.pot_bb(),
+                        betting.current_bet_bb(),
+                        betting.players().iter().map(|p| (p.stack_bb, p.committed_this_street_bb, p.folded, p.all_in)).collect::<Vec<_>>(),
+                        observation.public_state().betting_history,
+                    );
+                }
+            } else {
+                seen.insert(view.information_set, view.actions().to_vec());
+            }
+        }
+        Ok(view)
     }
 
     fn draw_specific_card(
